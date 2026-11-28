@@ -2,6 +2,7 @@
 
 use Livewire\Component;
 use App\Models\Project;
+use App\Services\UserIdEncoder;
 
 new class extends Component {
     public string $title = 'Preview';
@@ -15,7 +16,7 @@ new class extends Component {
         $this->project = Project::where('user_id', Auth::id())->findOrFail($id);
 
         $this->params = [
-            'user' => $this->project->user_id,
+            'user' => app(UserIdEncoder::class)->encode($this->project->user_id),
             'project' => $this->project->slug . '/' . $this->project->entry_point,
         ];
     }

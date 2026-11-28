@@ -28,7 +28,8 @@ return new class extends Migration
 
             $table->enum('visibility', ['public', 'private', 'unlisted'])->default('public');
             $table->string('entry_point')->default('index.html');
-            $table->uuid('share_token_hash')->unique()->nullable();
+            $table->char('share_token_hash', 64)->unique()->nullable();
+            $table->text('share_token')->nullable();
 
             $table->string('path', 225);
 

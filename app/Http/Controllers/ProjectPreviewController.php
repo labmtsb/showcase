@@ -1,16 +1,29 @@
 <?php
+
 namespace App\Http\Controllers;
 
 use App\Models\Project;
 use App\Models\User;
+use App\Services\ProjectAccessService;
+use App\Services\ProjectFileStreamer;
+use App\Services\UserIdEncoder;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Storage;
 use Symfony\Component\HttpFoundation\StreamedResponse;
 
 class ProjectPreviewController extends Controller
 {
+    public function __construct(
+        protected ProjectAccessService $accessService,
+        protected ProjectFileStreamer $fileStreamer
+    ) {}
+
     public function show(Request $request, string $user, string $project, ?string $path = null): StreamedResponse
     {
+        $user = app(UserIdEncoder::class)->decode($user);
+
+        abort_if(! $user, 404);
+
         $owner = User::findOrFail($user);
 
         $project = Project::query()
@@ -21,20 +34,20 @@ class ProjectPreviewController extends Controller
         $authenticatedUser = $request->user();
 
         $isOwner = $authenticatedUser &&
-        (string) $authenticatedUser->id === (string) $owner->id;
+            (string) $authenticatedUser->id === (string) $owner->id;
 
         $hasShareToken = $project->share_token_hash
-        && $request->filled('key')
-        && hash_equals(
-            $project->share_token_hash,
-            hash('sha256', $request->query('key'))
-        );
+            && $request->filled('key')
+            && hash_equals(
+                $project->share_token_hash,
+                hash('sha256', $request->query('key'))
+            );
 
         $canAccess = match ($project->visibility) {
-            'public'   => true,
+            'public' => true,
             'unlisted' => $isOwner || $hasShareToken,
-            'private'  => $isOwner,
-            default    => false,
+            'private' => $isOwner,
+            default => false,
         };
 
         abort_unless($canAccess, 404);
@@ -45,23 +58,37 @@ class ProjectPreviewController extends Controller
 
         abort_if(
             str_contains($decodedPath, "\0") ||
-            str_contains($decodedPath, '\\') ||
-            str_starts_with($decodedPath, '/') ||
-            collect(explode('/', $decodedPath))
-                ->contains(fn($segment) =>
-                    $segment === '..' || $segment === '.'
-                ),
+                str_contains($decodedPath, '\\') ||
+                str_starts_with($decodedPath, '/') ||
+                collect(explode('/', $decodedPath))
+                    ->contains(
+                        fn ($segment) => $segment === '..' || $segment === '.'
+                    ),
             404
         );
 
         $allowedExtensions = [
-            'html', 'htm',
-            'css', 'js', 'mjs',
-            'json', 'xml', 'txt',
-            'png', 'jpg', 'jpeg', 'gif',
-            'svg', 'webp', 'ico',
-            'woff', 'woff2', 'ttf', 'otf',
-            'mp4', 'webm',
+            'html',
+            'htm',
+            'css',
+            'js',
+            'mjs',
+            'json',
+            'xml',
+            'txt',
+            'png',
+            'jpg',
+            'jpeg',
+            'gif',
+            'svg',
+            'webp',
+            'ico',
+            'woff',
+            'woff2',
+            'ttf',
+            'otf',
+            'mp4',
+            'webm',
         ];
 
         $extension = strtolower(pathinfo($decodedPath, PATHINFO_EXTENSION));
@@ -101,11 +128,45 @@ class ProjectPreviewController extends Controller
             },
             200,
             [
-                'Content-Type'           => $mimeType,
-                'Content-Disposition'    => 'inline',
+                'Content-Type' => $mimeType,
+                'Content-Disposition' => 'inline',
                 'X-Content-Type-Options' => 'nosniff',
-                'Cache-Control'          => 'no-store',
+                'Cache-Control' => 'no-store',
             ]
+        );
+    }
+
+    public function shared(
+        string $token,
+        string $user,
+        string $project,
+        ?string $path = null
+    ): StreamedResponse {
+
+        $user = app(UserIdEncoder::class)->decode($user);
+
+        // Find project owner.
+        $owner = User::findOrFail($user);
+
+        // Find project belonging to owner.
+        $project = Project::query()
+            ->where('user_id', $owner->id)
+            ->where('slug', $project)
+            ->firstOrFail();
+
+        // Validate shared access.
+        abort_unless(
+            $this->accessService->canAccessShareLink(
+                $project,
+                $token
+            ),
+            404
+        );
+
+        // Stream requested file.
+        return $this->fileStreamer->stream(
+            $project,
+            $path
         );
     }
 }

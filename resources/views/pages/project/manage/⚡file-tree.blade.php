@@ -5,6 +5,7 @@ use Illuminate\Support\Str;
 use Livewire\WithFileUploads;
 use Livewire\Attributes\Locked;
 use Illuminate\Support\Facades\Storage;
+use Illuminate\Validation\ValidationException;
 
 new class extends Component {
     use WithFileUploads;
@@ -284,155 +285,258 @@ new class extends Component {
     {
         $this->newItemName = trim($this->newItemName);
 
-        $this->validate(
-            [
-                'newItemType' => ['required', 'in:file,folder'],
-                'newItemName' => ['required', 'string', 'max:255', 'not_regex:/[\/\\\\]/', 'not_in:.,..', 'regex:/^[^<>:"|?*\x00-\x1F]+$/u'],
-            ],
-            [
-                'newItemType.in' => 'Jenis item tidak valid.',
-                'newItemName.required' => 'Nama file atau folder wajib diisi.',
-                'newItemName.max' => 'Nama maksimal 255 karakter.',
-                'newItemName.not_regex' => 'Nama tidak boleh mengandung garis miring.',
-                'newItemName.not_in' => 'Nama tersebut tidak diperbolehkan.',
-                'newItemName.regex' => 'Nama mengandung karakter yang tidak diperbolehkan.',
-            ],
-        );
+        // Validasi input
+        try {
+            $this->validate(
+                [
+                    'newItemType' => ['required', 'in:file,folder'],
+                    'newItemName' => ['required', 'string', 'max:255', 'not_regex:/[\/\\\\]/', 'not_in:.,..', 'regex:/^[^<>:"|?*\x00-\x1F]+$/u'],
+                ],
+                [
+                    'newItemType.in' => 'Invalid item type.',
+                    'newItemName.required' => 'File or folder name must be filled in.',
+                    'newItemName.max' => 'Name can be a maximum of 255 characters.',
+                    'newItemName.not_regex' => 'The name can not contain slashes.',
+                    'newItemName.not_in' => 'That name is not allowed.',
+                    'newItemName.regex' => 'The name contains characters that are not allowed.',
+                ],
+            );
+        } catch (ValidationException $e) {
+            $message = collect($e->errors())->flatten()->first() ?? 'The data you entered isn’t valid.';
 
+            $this->dispatch('toast', variant: 'error', title: 'Validation Error!', message: $message);
+
+            return;
+        }
+
+        // Validasi keamanan: direktori harus berada di dalam root project.
         abort_unless($this->isInsideRoot($this->currentDirectory), 403);
 
         $disk = Storage::disk('local');
 
-        abort_unless($disk->directoryExists($this->currentDirectory), 404);
+        // Periksa keberadaan direktori tujuan.
+        if (!$disk->directoryExists($this->currentDirectory)) {
+            $this->dispatch('toast', variant: 'error', title: 'Directory Not Found!', message: 'Destination directory not found.');
+
+            return;
+        }
 
         $path = $this->currentDirectory . '/' . $this->newItemName;
 
         // Jangan menimpa file atau folder yang sudah ada.
-        // abort_if($disk->exists($path) || $disk->directoryExists($path), 409, 'File atau folder dengan nama tersebut sudah ada.');
-
         if ($disk->exists($path) || $disk->directoryExists($path)) {
-            throw \Illuminate\Validation\ValidationException::withMessages([
-                'newItemName' => 'File atau folder dengan nama tersebut sudah ada.',
-            ]);
+            $this->dispatch('toast', variant: 'error', title: 'Already Exists!', message: 'A file or folder with that name already exists.');
+
+            return;
         }
 
-        if ($this->newItemType === 'folder') {
-            $disk->makeDirectory($path);
+        // Buat file atau folder.
+        try {
+            if ($this->newItemType === 'folder') {
+                $disk->makeDirectory($path);
 
-            $this->dispatch('toast', variant: 'success', title: 'Success!', message: 'Folder successfully created.');
-        } else {
-            // Membuat file kosong.
-            $disk->put($path, '');
+                $message = 'Folder successfully created.';
+            } else {
+                $disk->put($path, '');
 
-            $this->dispatch('toast', variant: 'success', title: 'Success!', message: 'File successfully deleted.');
+                $message = 'File successfully created.';
+            }
+        } catch (\Throwable $e) {
+            report($e);
+
+            $this->dispatch('toast', variant: 'error', title: 'Creation Failed!', message: 'There was an error creating the file or folder.');
+
+            return;
         }
 
+        // Reset form.
         $this->reset('newItemName');
         $this->newItemType = 'file';
 
+        // Notifikasi sukses.
+        $this->dispatch('toast', variant: 'success', title: 'Success!', message: $message);
+
+        // Refresh daftar file dan folder.
         $this->dispatch('item-created');
     }
 
     public function uploadFiles(): void
     {
-        $this->validate(
-            [
-                'uploads' => ['required', 'array', 'min:1'],
-                'uploads.*' => ['required', 'file', 'max:20480'],
-            ],
-            [
-                'uploads.required' => 'Pilih minimal satu file.',
-                'uploads.*.file' => 'File yang diunggah tidak valid.',
-                'uploads.*.max' => 'Ukuran file maksimal 20 MB.',
-            ],
-        );
+        // Validasi file yang diunggah.
+        try {
+            $this->validate(
+                [
+                    'uploads' => ['required', 'array', 'min:1'],
+                    'uploads.*' => ['required', 'file', 'max:20480'],
+                ],
+                [
+                    'uploads.required' => 'Select at least one file.',
+                    'uploads.array' => 'The upload format is not valid.',
+                    'uploads.min' => 'Select at least one file.',
+                    'uploads.*.required' => 'The file you uploaded isn’t valid.',
+                    'uploads.*.file' => 'The file you uploaded isn’t valid.',
+                    'uploads.*.max' => 'The maximum size for each file is 20 MB.',
+                ],
+            );
+        } catch (ValidationException $e) {
+            $message = collect($e->errors())->flatten()->first() ?? 'The file you uploaded isn’t valid.';
+
+            $this->dispatch('toast', variant: 'error', title: 'Upload Failed!', message: $message);
+
+            return;
+        }
 
         $disk = Storage::disk('local');
 
-        // Pastikan direktori tujuan masih berada di dalam root.
+        // Validasi keamanan direktori tujuan.
         abort_unless($this->isInsideRoot($this->currentDirectory), 403);
 
-        abort_unless($disk->directoryExists($this->currentDirectory), 404);
+        // Pastikan direktori tujuan tersedia.
+        if (!$disk->directoryExists($this->currentDirectory)) {
+            $this->dispatch('toast', variant: 'error', title: 'Directory Not Found!', message: 'The upload destination directory was not found.');
+
+            return;
+        }
 
         $uploadedCount = 0;
 
-        foreach ($this->uploads as $file) {
-            $originalName = basename($file->getClientOriginalName());
+        try {
+            foreach ($this->uploads as $file) {
+                // Ambil nama asli file.
+                $originalName = basename($file->getClientOriginalName());
 
-            $safeName = preg_replace('/[^A-Za-z0-9._-]/', '_', $originalName);
+                // Sanitasi nama file.
+                $safeName = preg_replace('/[^A-Za-z0-9._-]/', '_', $originalName);
 
-            $safeName = $safeName ?: Str::uuid()->toString();
+                $safeName = $safeName ?: Str::uuid()->toString();
 
-            $filename = $safeName;
-            $counter = 1;
+                $filename = $safeName;
+                $counter = 1;
 
-            while ($disk->exists($this->currentDirectory . '/' . $filename)) {
-                $extension = pathinfo($safeName, PATHINFO_EXTENSION);
-                $name = pathinfo($safeName, PATHINFO_FILENAME);
+                // Hindari nama file yang sudah digunakan.
+                while ($disk->exists($this->currentDirectory . '/' . $filename)) {
+                    $extension = pathinfo($safeName, PATHINFO_EXTENSION);
+                    $name = pathinfo($safeName, PATHINFO_FILENAME);
 
-                $filename = $name . '-' . $counter++;
+                    $filename = $name . '-' . $counter++;
 
-                if ($extension !== '') {
-                    $filename .= '.' . $extension;
+                    if ($extension !== '') {
+                        $filename .= '.' . $extension;
+                    }
                 }
+
+                // Simpan file.
+                $storedPath = $file->storeAs($this->currentDirectory, $filename, 'local');
+
+                if ($storedPath === false) {
+                    throw new \RuntimeException('Gagal menyimpan file: ' . $filename);
+                }
+
+                $uploadedCount++;
             }
+        } catch (\Throwable $e) {
+            report($e);
 
-            $file->storeAs($this->currentDirectory, $filename, 'local');
+            $this->dispatch('toast', variant: 'error', title: 'Upload Failed!', message: $uploadedCount > 0 ? "Some of the files were successfully uploaded ({$uploadedCount}), but there was an error uploading the other file." : 'An error occurred while uploading the file. Please try again.');
 
-            $uploadedCount++;
+            return;
         }
 
+        // Reset input upload.
         $this->reset('uploads');
 
-        $this->dispatch('toast', variant: 'success', title: 'Success!', message: 'file(s) successfully uploaded.');
+        // Notifikasi berhasil.
+        $this->dispatch('toast', variant: 'success', title: 'Success!', message: "{$uploadedCount} file(s) successfully uploaded.");
 
+        // Refresh daftar file.
         $this->dispatch('upload-completed');
     }
 
     public function startTransfer(string $path, string $operation): void
     {
-        abort_unless(in_array($operation, ['copy', 'move'], true), 400);
+        // Validasi jenis operasi.
+        if (!in_array($operation, ['copy', 'move'], true)) {
+            $this->dispatch('toast', variant: 'error', title: 'Invalid Operation!', message: 'The type of operation requested is not valid.');
 
+            return;
+        }
+
+        // Normalisasi path.
         $path = str_replace('\\', '/', $path);
 
+        // Validasi path traversal.
         abort_if(in_array('..', explode('/', $path), true) || in_array('.', explode('/', $path), true), 403);
 
         $path = trim($path, '/');
 
+        // Validasi keamanan root project.
         abort_unless($this->isInsideRoot($path), 403);
+
+        // Root project tidak boleh dipindahkan atau disalin.
         abort_if($path === $this->rootPath, 403);
 
         $disk = Storage::disk('local');
 
+        // Periksa apakah sumber merupakan file atau folder.
         $isDirectory = $disk->directoryExists($path);
         $isFile = $disk->exists($path) && !$isDirectory;
 
-        abort_unless($isDirectory || $isFile, 404);
+        if (!$isDirectory && !$isFile) {
+            $this->dispatch('toast', variant: 'error', title: 'Source Not Found!', message: "The file or folder you want to process can't be found.");
 
+            return;
+        }
+
+        // Pastikan direktori tujuan masih berada di dalam root project.
+        abort_unless($this->isInsideRoot($this->currentDirectory), 403);
+
+        // Pastikan direktori tujuan masih tersedia.
+        if (!$disk->directoryExists($this->currentDirectory)) {
+            $this->dispatch('toast', variant: 'error', title: 'Destination Not Found!', message: 'Destination directory not found.');
+
+            return;
+        }
+
+        // Simpan informasi sumber transfer.
         $this->transferSourcePath = $path;
+
         $this->transferSourceType = $isDirectory ? 'folder' : 'file';
+
         $this->transferOperation = $operation;
+
+        // Atur direktori tujuan awal.
         $this->transferDestination = $this->currentDirectory;
 
+        // Reset validasi sebelumnya.
         $this->resetValidation();
 
+        // Buka modal transfer.
         $this->dispatch('open-transfer-modal');
     }
 
     public function navigateTransferTo(string $path): void
     {
+        // Normalisasi path.
         $path = str_replace('\\', '/', $path);
 
+        // Validasi path traversal.
         abort_if(in_array('..', explode('/', $path), true) || in_array('.', explode('/', $path), true), 403);
 
         $path = trim($path, '/');
 
+        // Pastikan direktori berada di dalam root project.
         abort_unless($this->isInsideRoot($path), 403);
 
         $disk = Storage::disk('local');
 
-        abort_unless($disk->directoryExists($path), 404);
+        // Pastikan direktori tujuan tersedia.
+        if (!$disk->directoryExists($path)) {
+            $this->dispatch('toast', variant: 'error', title: 'Directory Not Found!', message: 'The target directory was not found or is no longer available.');
 
+            return;
+        }
+
+        // Perbarui direktori tujuan transfer.
         $this->transferDestination = $path;
     }
 
@@ -453,34 +557,66 @@ new class extends Component {
 
     public function confirmTransfer(): void
     {
+        // Validasi jenis operasi.
         abort_unless(in_array($this->transferOperation, ['copy', 'move'], true), 400);
 
+        // Validasi jenis sumber.
         abort_unless(in_array($this->transferSourceType, ['file', 'folder'], true), 400);
 
         $source = $this->transferSourcePath;
         $destination = $this->transferDestination;
 
-        abort_if(!$source || !$this->isInsideRoot($source), 403);
+        // Pastikan sumber tersedia.
+        abort_if(!$source, 403);
 
+        // Normalisasi path.
+        $source = str_replace('\\', '/', $source);
+        $destination = str_replace('\\', '/', $destination);
+
+        // Validasi path traversal.
+        abort_if(in_array('..', explode('/', $source), true) || in_array('.', explode('/', $source), true) || in_array('..', explode('/', $destination), true) || in_array('.', explode('/', $destination), true), 403);
+
+        $source = trim($source, '/');
+        $destination = trim($destination, '/');
+
+        // Validasi keamanan root project.
+        abort_unless($this->isInsideRoot($source), 403);
         abort_if($source === $this->rootPath, 403);
 
         abort_unless($this->isInsideRoot($destination), 403);
 
         $disk = Storage::disk('local');
 
-        abort_unless($disk->directoryExists($destination), 404);
+        // Pastikan direktori tujuan masih tersedia.
+        if (!$disk->directoryExists($destination)) {
+            $this->dispatch('toast', variant: 'error', title: 'Destination Not Found!', message: 'The target directory was not found or is no longer available.');
+
+            return;
+        }
 
         // Pastikan sumber masih tersedia dan tipenya belum berubah.
         if ($this->transferSourceType === 'folder') {
-            abort_unless($disk->directoryExists($source), 404);
+            if (!$disk->directoryExists($source)) {
+                $this->dispatch('toast', variant: 'error', title: 'Source Not Found!', message: "The source folder can't be found or is no longer available.");
+
+                return;
+            }
         } else {
-            abort_unless($disk->exists($source) && !$disk->directoryExists($source), 404);
+            if (!$disk->exists($source) || $disk->directoryExists($source)) {
+                $this->dispatch('toast', variant: 'error', title: 'Source Not Found!', message: "The source file can't be found or is no longer available.");
+
+                return;
+            }
         }
 
-        // Folder tidak boleh dipindahkan/disalin ke dirinya sendiri
-        // atau ke salah satu subfolder di dalamnya.
+        // Folder tidak boleh disalin atau dipindahkan ke dirinya sendiri
+        // maupun ke salah satu subfolder di dalamnya.
         if ($this->transferSourceType === 'folder') {
-            abort_if($destination === $source || str_starts_with($destination, $source . '/'), 422, 'Folder tidak dapat disalin atau dipindahkan ke dalam dirinya sendiri.');
+            if ($destination === $source || str_starts_with($destination, $source . '/')) {
+                $this->dispatch('toast', variant: 'error', title: 'Invalid Destination!', message: "The folder can't be copied or moved into itself.");
+
+                return;
+            }
         }
 
         $filename = basename($source);
@@ -488,38 +624,60 @@ new class extends Component {
 
         // Jangan menimpa item yang sudah ada.
         if ($disk->exists($target) || $disk->directoryExists($target)) {
-            throw \Illuminate\Validation\ValidationException::withMessages([
-                'transferDestination' => 'Item dengan nama yang sama sudah ada di folder tujuan.',
-            ]);
+            $this->dispatch('toast', variant: 'error', title: 'Item Already Exists!', message: 'An item with the same name already exists in the destination folder.');
+
+            return;
         }
 
         $operation = $this->transferOperation;
 
-        if ($this->transferSourceType === 'file') {
-            $success = $operation === 'copy' ? $disk->copy($source, $target) : $disk->move($source, $target);
+        try {
+            if ($this->transferSourceType === 'file') {
+                // Copy atau Move file.
+                $success = $operation === 'copy' ? $disk->copy($source, $target) : $disk->move($source, $target);
 
-            abort_unless($success, 500, 'Gagal memproses file.');
-        } else {
-            // Copy seluruh isi folder beserta subfolder-nya.
-            $success = $disk->copyDirectory($source, $target);
+                if (!$success) {
+                    throw new \RuntimeException('Gagal memproses file.');
+                }
+            } else {
+                // Salin seluruh isi folder beserta subfolder.
+                $success = $disk->copyDirectory($source, $target);
 
-            abort_unless($success, 500, 'Gagal menyalin folder.');
+                if (!$success) {
+                    throw new \RuntimeException('Gagal menyalin folder.');
+                }
 
-            if ($operation === 'move') {
-                // Setelah berhasil disalin, hapus folder sumber.
-                if (!$disk->deleteDirectory($source)) {
-                    // Coba batalkan hasil copy jika penghapusan sumber gagal.
-                    $disk->deleteDirectory($target);
+                if ($operation === 'move') {
+                    // Hapus folder sumber setelah berhasil disalin.
+                    if (!$disk->deleteDirectory($source)) {
+                        // Rollback: hapus hasil salinan jika penghapusan sumber gagal.
+                        $rollbackSuccess = $disk->deleteDirectory($target);
 
-                    abort(500, 'Gagal memindahkan folder.');
+                        if (!$rollbackSuccess) {
+                            report(new \RuntimeException('Rollback gagal setelah pemindahan folder tidak berhasil.'));
+                        }
+
+                        throw new \RuntimeException('Gagal memindahkan folder.');
+                    }
                 }
             }
+        } catch (\Throwable $e) {
+            report($e);
+
+            $this->dispatch('toast', variant: 'error', title: 'Transfer Failed!', message: 'An error occurred while ' . ($operation === 'copy' ? 'copy' : 'move') . ' file or folder. Please try again.');
+
+            return;
         }
 
-        $this->successMessage = $operation === 'copy' ? 'Item berhasil disalin.' : 'Item berhasil dipindahkan.';
+        // Notifikasi keberhasilan.
+        $message = $operation === 'copy' ? 'Item successfully copied.' : 'Item has been moved.';
 
+        $this->dispatch('toast', variant: 'success', title: 'Success!', message: $message);
+
+        // Reset state transfer.
         $this->resetTransfer();
 
+        // Refresh daftar file dan folder.
         $this->dispatch('transfer-completed');
     }
 
@@ -535,27 +693,40 @@ new class extends Component {
 
     public function startRename(string $path): void
     {
+        // Normalisasi path.
         $path = str_replace('\\', '/', $path);
 
+        // Validasi path traversal.
         abort_if(in_array('..', explode('/', $path), true) || in_array('.', explode('/', $path), true), 403);
 
         $path = trim($path, '/');
 
+        // Validasi keamanan root project.
         abort_unless($this->isInsideRoot($path), 403);
+
+        // Root project tidak boleh diubah namanya.
         abort_if($path === $this->rootPath, 403);
 
         $disk = Storage::disk('local');
 
+        // Periksa apakah sumber merupakan file atau folder.
         $isDirectory = $disk->directoryExists($path);
         $isFile = $disk->exists($path) && !$isDirectory;
 
-        abort_unless($isDirectory || $isFile, 404);
+        if (!$isDirectory && !$isFile) {
+            $this->dispatch('toast', variant: 'error', title: 'Item Not Found!', message: "The file or folder you want to rename can't be found.");
 
+            return;
+        }
+
+        // Simpan path dan nama awal.
         $this->renamePath = $path;
         $this->renameName = basename($path);
 
+        // Reset validasi sebelumnya.
         $this->resetValidation();
 
+        // Buka modal rename.
         $this->dispatch('open-rename-modal');
     }
 
@@ -568,11 +739,11 @@ new class extends Component {
                 'renameName' => ['required', 'string', 'max:255', 'not_regex:/[\/\\\\]/', 'not_in:.,..', 'regex:/^[^<>:"|?*\x00-\x1F]+$/u'],
             ],
             [
-                'renameName.required' => 'Nama baru wajib diisi.',
-                'renameName.max' => 'Nama maksimal 255 karakter.',
-                'renameName.not_regex' => 'Nama tidak boleh mengandung garis miring.',
-                'renameName.not_in' => 'Nama tersebut tidak diperbolehkan.',
-                'renameName.regex' => 'Nama mengandung karakter yang tidak diperbolehkan.',
+                'renameName.required' => 'You have to fill in a new name.',
+                'renameName.max' => 'Name can be a maximum of 255 characters.',
+                'renameName.not_regex' => "The name can't contain slashes.",
+                'renameName.not_in' => 'That name is not allowed.',
+                'renameName.regex' => 'The name contains characters that are not allowed.',
             ],
         );
 
@@ -633,7 +804,7 @@ new class extends Component {
             $this->transferDestination = $target . substr($this->transferDestination, strlen($source));
         }
 
-        $this->successMessage = 'Nama item berhasil diubah.';
+        $this->dispatch('toast', variant: 'success', title: 'Success', message: 'Name has been updated.');
 
         $this->resetRename();
 
@@ -690,70 +861,96 @@ new class extends Component {
 
     public function extractArchive(string $path): void
     {
+        // Normalisasi path.
         $path = str_replace('\\', '/', $path);
 
+        // Validasi path traversal.
         abort_if(in_array('..', explode('/', $path), true) || in_array('.', explode('/', $path), true), 403);
 
         $path = trim($path, '/');
 
         // Pastikan arsip berada di dalam project.
         abort_unless($this->isInsideRoot($path), 403);
+
+        // Root project tidak boleh diproses sebagai arsip.
         abort_if($path === $this->rootPath, 403);
 
         $disk = Storage::disk('local');
 
-        abort_unless($disk->exists($path) && !$disk->directoryExists($path), 404);
+        // Pastikan file arsip tersedia.
+        if (!$disk->exists($path) || $disk->directoryExists($path)) {
+            $this->dispatch('toast', variant: 'error', title: 'Archive Not Found!', message: "The archive file can't be found or is no longer available.");
+
+            return;
+        }
 
         // Hanya mendukung ZIP.
-        abort_unless(strtolower(pathinfo($path, PATHINFO_EXTENSION)) === 'zip', 422, 'Format arsip tidak didukung.');
+        if (strtolower(pathinfo($path, PATHINFO_EXTENSION)) !== 'zip') {
+            $this->dispatch('toast', variant: 'error', title: 'Unsupported Format!', message: 'Archive format not supported. Use a ZIP file.');
 
-        // Pastikan PHP ZipArchive tersedia.
-        abort_unless(class_exists(\ZipArchive::class), 500, 'Ekstensi PHP ZIP belum tersedia.');
+            return;
+        }
+
+        // Pastikan ekstensi PHP ZIP tersedia.
+        if (!class_exists(\ZipArchive::class)) {
+            $this->dispatch('toast', variant: 'error', title: 'ZIP Extension Unavailable!', message: "The ZIP extraction feature isn't available on the server yet.");
+
+            return;
+        }
 
         $archivePath = $disk->path($path);
 
         $zip = new \ZipArchive();
 
+        // Buka arsip ZIP.
         $opened = $zip->open($archivePath);
 
-        abort_if($opened !== true, 422, 'File ZIP tidak valid atau tidak dapat dibuka.');
+        if ($opened !== true) {
+            $this->dispatch('toast', variant: 'error', title: 'Invalid Archive!', message: "The ZIP file is invalid or can't be opened.");
+
+            return;
+        }
 
         $targetDirectory = dirname($path) . '/' . pathinfo($path, PATHINFO_FILENAME);
 
-        // Cegah penimpaan hasil ekstraksi sebelumnya.
+        // Pastikan folder hasil ekstraksi belum tersedia.
         if ($disk->exists($targetDirectory) || $disk->directoryExists($targetDirectory)) {
             $zip->close();
 
-            throw \Illuminate\Validation\ValidationException::withMessages([
-                'archive' => 'The extraction folder is ready.',
-            ]);
+            $this->dispatch('toast', variant: 'error', title: 'Folder Already Exists!', message: 'The extraction destination folder is already available.');
+
+            return;
         }
 
+        // Batas keamanan ekstraksi.
         $maxEntries = 1000;
         $maxUncompressedSize = 100 * 1024 * 1024; // 100 MB
 
         $entries = [];
         $totalSize = 0;
+        $targetCreated = false;
 
         try {
-            // Tahap pertama: validasi seluruh isi arsip.
+            // =========================================
+            // TAHAP 1: VALIDASI ISI ARSIP
+            // =========================================
+
             if ($zip->numFiles > $maxEntries) {
-                throw new \RuntimeException('The archive contains too many files.');
+                throw new \RuntimeException('Arsip mengandung terlalu banyak file.');
             }
 
             for ($i = 0; $i < $zip->numFiles; $i++) {
                 $stat = $zip->statIndex($i);
 
                 if ($stat === false) {
-                    throw new \RuntimeException("Can't read ZIP file information.");
+                    throw new \RuntimeException('Informasi file di dalam arsip tidak dapat dibaca.');
                 }
 
                 $entryName = $stat['name'];
 
-                // ZIP menggunakan slash sebagai pemisah direktori.
-                // Tolak backslash agar tidak menjadi separator alternatif.
+                // Tolak nama file yang tidak aman.
                 if ($entryName === '' || str_contains($entryName, '\\') || str_contains($entryName, "\0") || str_starts_with($entryName, '/') || preg_match('/^[A-Za-z]:/', $entryName)) {
-                    throw new \RuntimeException('The archive contains an unsafe file name.');
+                    throw new \RuntimeException('Arsip mengandung nama file yang tidak aman.');
                 }
 
                 $isDirectory = str_ends_with($entryName, '/');
@@ -764,7 +961,7 @@ new class extends Component {
 
                 foreach ($segments as $segment) {
                     if ($segment === '' || $segment === '.' || $segment === '..') {
-                        throw new \RuntimeException('The archive contains an unsafe path.');
+                        throw new \RuntimeException('Arsip mengandung struktur direktori yang tidak aman.');
                     }
                 }
 
@@ -777,21 +974,22 @@ new class extends Component {
                         $fileType = ($attributes >> 16) & 0170000;
 
                         if ($fileType === 0120000) {
-                            throw new \RuntimeException('The archive contains symbolic links that are not allowed.');
+                            throw new \RuntimeException('Arsip mengandung symbolic link yang tidak diizinkan.');
                         }
                     }
                 }
 
+                // Periksa ukuran file.
                 $size = (int) ($stat['size'] ?? 0);
 
                 if ($size < 0) {
-                    throw new \RuntimeException('The file size inside the archive is invalid.');
+                    throw new \RuntimeException('Ukuran file di dalam arsip tidak valid.');
                 }
 
                 $totalSize += $size;
 
                 if ($totalSize > $maxUncompressedSize) {
-                    throw new \RuntimeException('The total extraction size exceeds the 100 MB limit.');
+                    throw new \RuntimeException('Total ukuran ekstraksi melebihi batas 100 MB.');
                 }
 
                 $entries[] = [
@@ -801,41 +999,59 @@ new class extends Component {
                 ];
             }
 
-            // Tolak nama entry duplikat.
+            // =========================================
+            // TAHAP 1.1: VALIDASI NAMA DUPLIKAT
+            // =========================================
+
             $entryNames = [];
 
             foreach ($entries as $entry) {
                 $key = strtolower($entry['path']);
 
                 if (isset($entryNames[$key])) {
-                    throw new \RuntimeException('The archive contains duplicate file names.');
+                    throw new \RuntimeException('Arsip mengandung nama file atau folder duplikat.');
                 }
 
                 $entryNames[$key] = true;
             }
 
-            // Buat folder tujuan.
-            $disk->makeDirectory($targetDirectory);
+            // =========================================
+            // TAHAP 2: EKSTRAKSI
+            // =========================================
 
-            // Tahap kedua: ekstraksi satu per satu.
+            // Buat direktori tujuan.
+            if (!$disk->makeDirectory($targetDirectory)) {
+                throw new \RuntimeException('Gagal membuat direktori tujuan ekstraksi.');
+            }
+
+            $targetCreated = true;
+
             foreach ($entries as $entry) {
                 $destination = $targetDirectory . '/' . $entry['path'];
 
+                // Buat direktori.
                 if ($entry['directory']) {
-                    $disk->makeDirectory($destination);
+                    if (!$disk->makeDirectory($destination)) {
+                        throw new \RuntimeException('Gagal membuat direktori hasil ekstraksi.');
+                    }
+
                     continue;
                 }
 
+                // Pastikan parent directory tersedia.
                 $parentDirectory = dirname($destination);
 
                 if (!$disk->directoryExists($parentDirectory)) {
-                    $disk->makeDirectory($parentDirectory);
+                    if (!$disk->makeDirectory($parentDirectory)) {
+                        throw new \RuntimeException('Gagal membuat subdirektori hasil ekstraksi.');
+                    }
                 }
 
+                // Baca file dari arsip.
                 $stream = $zip->getStream($entry['name']);
 
                 if ($stream === false) {
-                    throw new \RuntimeException('Failed to read the file inside the archive.');
+                    throw new \RuntimeException('Gagal membaca file di dalam arsip.');
                 }
 
                 try {
@@ -845,27 +1061,36 @@ new class extends Component {
                 }
 
                 if (!$success) {
-                    throw new \RuntimeException('Gagal mengekstrak file: ' . $entry['name']);
+                    throw new \RuntimeException('Gagal menyimpan file hasil ekstraksi.');
                 }
             }
 
             $zip->close();
         } catch (\Throwable $exception) {
+            // Tutup ZIP jika masih terbuka.
             $zip->close();
 
-            // Hapus hasil ekstraksi parsial jika terjadi kegagalan.
-            if ($disk->directoryExists($targetDirectory)) {
-                $disk->deleteDirectory($targetDirectory);
+            // Hapus hasil ekstraksi parsial.
+            if ($targetCreated && $disk->directoryExists($targetDirectory)) {
+                if (!$disk->deleteDirectory($targetDirectory)) {
+                    report(new \RuntimeException('Gagal melakukan rollback direktori hasil ekstraksi.'));
+                }
             }
 
+            // Catat detail kesalahan untuk administrator.
             report($exception);
 
-            throw \Illuminate\Validation\ValidationException::withMessages([
-                'archive' => 'Extraction failed: ' . $exception->getMessage(),
-            ]);
+            // Tampilkan pesan yang ramah kepada pengguna.
+            $this->dispatch('toast', variant: 'error', title: 'Extraction Failed!', message: 'The archive failed to extract. Make sure the ZIP file is valid and not corrupted.');
+
+            return;
         }
 
-        $this->dispatch('toast', variant: 'success', title: 'Success!', message: 'The archive was successfully extracted to the folder.' . basename($targetDirectory) . '.');
+        // =========================================
+        // BERHASIL
+        // =========================================
+
+        $this->dispatch('toast', variant: 'success', title: 'Success!', message: 'The archive was successfully extracted to the folder ' . basename($targetDirectory) . '.');
 
         $this->dispatch('archive-extracted');
     }
@@ -877,29 +1102,224 @@ new class extends Component {
 
     public function openFileEditor(string $path): void
     {
+        // Normalisasi path
         $path = str_replace('\\', '/', $path);
 
+        // Validasi path traversal
         abort_if(in_array('..', explode('/', $path), true) || in_array('.', explode('/', $path), true), 403);
 
         $path = trim($path, '/');
 
+        // Pastikan file berada di dalam direktori project
         abort_unless($this->isInsideRoot($path), 403);
+
+        // Jangan izinkan root project dibuka sebagai file
         abort_if($path === $this->rootPath, 403);
 
         $disk = Storage::disk('local');
 
-        abort_unless($disk->exists($path) && !$disk->directoryExists($path), 404);
+        // Periksa keberadaan file
+        if (!$disk->exists($path) || $disk->directoryExists($path)) {
+            $this->dispatch('toast', variant: 'error', title: 'File Not Found!', message: "The file you want to open can't be found.");
+
+            return;
+        }
+
+        // Daftar ekstensi yang didukung text editor
+        $editableExtensions = ['html', 'htm', 'css', 'scss', 'sass', 'less', 'js', 'mjs', 'cjs', 'ts', 'tsx', 'jsx', 'vue', 'php', 'phtml', 'py', 'json', 'xml', 'svg', 'md', 'txt', 'yml', 'yaml', 'toml', 'ini', 'sql', 'sh', 'bash', 'java', 'c', 'h', 'cpp', 'cs', 'go', 'rs', 'rb', 'dart', 'kt', 'swift'];
 
         $extension = strtolower(pathinfo($path, PATHINFO_EXTENSION));
 
-        $editableExtensions = ['html', 'htm', 'css', 'scss', 'sass', 'less', 'js', 'mjs', 'cjs', 'ts', 'tsx', 'jsx', 'vue', 'php', 'phtml', 'py', 'json', 'xml', 'svg', 'md', 'txt', 'yml', 'yaml', 'toml', 'ini', 'sql', 'sh', 'bash', 'java', 'c', 'h', 'cpp', 'cs', 'go', 'rs', 'rb', 'dart', 'kt', 'swift'];
+        // Periksa dukungan format file
+        if (!in_array($extension, $editableExtensions, true)) {
+            $this->dispatch('toast', variant: 'error', title: 'Format Tidak Didukung!', message: 'The file format ' . basename($path) . ' is not supported by the text editor.');
 
-        abort_unless(in_array($extension, $editableExtensions, true), 422, 'Format file tidak didukung oleh text editor.');
+            return;
+        }
 
-        // Batasi ukuran file yang dibuka.
-        abort_if($disk->size($path) > 2 * 1024 * 1024, 413, 'Ukuran file terlalu besar untuk dibuka.');
+        // Periksa ukuran file maksimal 5 MB
+        if ($disk->size($path) > 5 * 1024 * 1024) {
+            $this->dispatch('toast', variant: 'error', title: 'The File Size Is Too Big!', message: 'The file ' . basename($path) . ' exceeds the maximum size limit of 5 MB.');
 
+            return;
+        }
+
+        // Buka text editor melalui komponen child
         $this->dispatch('open-project-file-editor', path: $path);
+    }
+
+    public function downloadItem(string $path)
+    {
+        // Normalisasi path.
+        $path = str_replace('\\', '/', $path);
+
+        // Validasi path traversal.
+        abort_if(in_array('..', explode('/', $path), true) || in_array('.', explode('/', $path), true), 403);
+
+        $path = trim($path, '/');
+
+        // Validasi keamanan root project.
+        abort_unless($this->isInsideRoot($path), 403);
+
+        // Root project tidak boleh diunduh melalui action item.
+        abort_if($path === $this->rootPath, 403);
+
+        $disk = Storage::disk('local');
+
+        // Periksa sumber.
+        $isDirectory = $disk->directoryExists($path);
+        $isFile = $disk->exists($path) && !$isDirectory;
+
+        if (!$isDirectory && !$isFile) {
+            $this->dispatch('toast', variant: 'error', title: 'Item Not Found!', message: "The file or folder you want to download can't be found.");
+
+            return;
+        }
+
+        $absolutePath = $disk->path($path);
+
+        // Tolak symbolic link.
+        abort_if(is_link($absolutePath), 403);
+
+        // =========================================
+        // DOWNLOAD FILE LANGSUNG
+        // =========================================
+
+        if ($isFile) {
+            if (!is_file($absolutePath) || !is_readable($absolutePath)) {
+                $this->dispatch('toast', variant: 'error', title: 'Download Failed!', message: "The file can't be read or downloaded.");
+
+                return;
+            }
+
+            return $disk->download($path, basename($path));
+        }
+
+        // =========================================
+        // DOWNLOAD FOLDER SEBAGAI ZIP
+        // =========================================
+
+        if (!class_exists(\ZipArchive::class)) {
+            $this->dispatch('toast', variant: 'error', title: 'ZIP Extension Unavailable!', message: 'The ZIP archive creation feature isn’t available on the server yet.');
+
+            return;
+        }
+
+        // Folder sementara di luar direktori project.
+        $tempDirectory = storage_path('app/private/download-temp');
+
+        if (!is_dir($tempDirectory) && !mkdir($tempDirectory, 0750, true) && !is_dir($tempDirectory)) {
+            $this->dispatch('toast', variant: 'error', title: 'Download Failed!', message: "The server can't prepare the temporary archive file.");
+
+            return;
+        }
+
+        $zipFilename = basename($path) . '.zip';
+
+        $zipPath = $tempDirectory . '/' . Str::uuid() . '.zip';
+
+        $zip = new \ZipArchive();
+
+        $opened = $zip->open($zipPath, \ZipArchive::CREATE | \ZipArchive::OVERWRITE);
+
+        if ($opened !== true) {
+            @unlink($zipPath);
+
+            $this->dispatch('toast', variant: 'error', title: 'Archive Creation Failed!', message: 'The server failed to create a ZIP archive.');
+
+            return;
+        }
+
+        $maxEntries = 5000;
+        $maxUncompressedSize = 500 * 1024 * 1024; // 500 MB
+
+        $entryCount = 0;
+        $totalSize = 0;
+
+        try {
+            $iterator = new \RecursiveIteratorIterator(new \RecursiveDirectoryIterator($absolutePath, \FilesystemIterator::SKIP_DOTS), \RecursiveIteratorIterator::SELF_FIRST);
+
+            foreach ($iterator as $item) {
+                // Jangan mengikuti atau memasukkan symbolic link.
+                if ($item->isLink()) {
+                    throw new \RuntimeException('Folder mengandung symbolic link yang tidak diizinkan.');
+                }
+
+                $entryCount++;
+
+                if ($entryCount > $maxEntries) {
+                    throw new \RuntimeException('Folder mengandung terlalu banyak file atau folder.');
+                }
+
+                $itemPath = $item->getPathname();
+
+                // Path relatif terhadap folder sumber.
+                $relativePath = substr($itemPath, strlen($absolutePath) + 1);
+
+                $relativePath = str_replace(DIRECTORY_SEPARATOR, '/', $relativePath);
+
+                if ($item->isDir()) {
+                    // Masukkan direktori ke dalam ZIP.
+                    if (!$zip->addEmptyDir(rtrim($relativePath, '/'))) {
+                        throw new \RuntimeException('Gagal menambahkan direktori ke arsip.');
+                    }
+
+                    continue;
+                }
+
+                if (!$item->isFile() || !$item->isReadable()) {
+                    throw new \RuntimeException('Terdapat file yang tidak dapat dibaca.');
+                }
+
+                $size = $item->getSize();
+
+                $totalSize += $size;
+
+                if ($totalSize > $maxUncompressedSize) {
+                    throw new \RuntimeException('Ukuran total folder melebihi batas 500 MB.');
+                }
+
+                // Tambahkan file ke dalam ZIP.
+                if (!$zip->addFile($itemPath, $relativePath)) {
+                    throw new \RuntimeException('Gagal menambahkan file ke arsip.');
+                }
+            }
+
+            // Selesaikan pembuatan ZIP.
+            if (!$zip->close()) {
+                throw new \RuntimeException('Gagal menyelesaikan pembuatan arsip ZIP.');
+            }
+        } catch (\Throwable $exception) {
+            // Tutup arsip jika masih terbuka.
+            $zip->close();
+
+            // Hapus ZIP sementara jika terjadi kegagalan.
+            if (is_file($zipPath)) {
+                @unlink($zipPath);
+            }
+
+            report($exception);
+
+            $this->dispatch('toast', variant: 'error', title: 'Download Failed!', message: 'The folder failed to be processed into a ZIP archive. Please try again.');
+
+            return;
+        }
+
+        // Pastikan arsip berhasil dibuat.
+        if (!is_file($zipPath) || !is_readable($zipPath)) {
+            @unlink($zipPath);
+
+            $this->dispatch('toast', variant: 'error', title: 'Download Failed!', message: "The ZIP archive couldn't be created.");
+
+            return;
+        }
+
+        // Kirim ZIP ke pengguna dan hapus file sementara setelah dikirim.
+        return response()
+            ->download($zipPath, $zipFilename, [
+                'Content-Type' => 'application/zip',
+            ])
+            ->deleteFileAfterSend(true);
     }
 };
 ?>
@@ -1526,11 +1946,11 @@ new class extends Component {
 
         {{-- Column Header --}}
         <div
-            class="grid grid-cols-[minmax(0,1fr)_70px_140px_120px] gap-3 border-b border-gray-200 bg-gray-50 px-5 py-2.5 text-xs font-medium text-gray-500 dark:border-gray-700 dark:bg-gray-700/40 dark:text-gray-400">
+            class="grid grid-cols-[minmax(0,1fr)_70px_120px_70px] gap-3 border-b border-gray-200 bg-gray-50 px-5 py-2.5 text-xs font-medium text-gray-500 dark:border-gray-700 dark:bg-gray-700/40 dark:text-gray-400">
             <span>Name</span>
             <span class="text-right">Size</span>
-            <span class="text-right">Actions</span>
             <span class="text-right">Modified</span>
+            <span class="text-right">Actions</span>
         </div>
 
         {{-- File Tree --}}
@@ -1538,14 +1958,14 @@ new class extends Component {
 
             @forelse ($nodes as $node)
                 <div wire:key="file-node-{{ md5($node['path']) }}"
-                    class="grid grid-cols-[minmax(0,1fr)_70px_140px_120px] items-center gap-3 px-5 py-2.5 transition-colors hover:bg-gray-50 dark:hover:bg-gray-700/40">
+                    class="grid grid-cols-[minmax(0,1fr)_70px_120px_70px] items-center gap-3 px-5 py-2.5 transition-colors hover:bg-gray-50 dark:hover:bg-gray-700/40">
 
                     {{-- Name --}}
                     <div class="flex min-w-0 items-center gap-2">
 
                         @if ($node['type'] === 'folder')
                             <button type="button" wire:click="navigateTo(@js($node['path']))"
-                                class="inline-flex min-w-0 items-center gap-2 text-left font-medium text-gray-800 hover:text-blue-600 dark:text-gray-200 dark:hover:text-blue-400">
+                                class="inline-flex min-w-0 items-center gap-2 text-left font-medium text-gray-800 hover:text-blue-600 dark:text-gray-200 dark:hover:text-blue-400 cursor-pointer">
                                 <svg class="size-5 shrink-0 text-yellow-500" fill="currentColor" viewBox="0 0 20 20">
                                     <path d="M2 4a2 2 0 012-2h4l2 2h6a2 2 0 012 2v9a2 2 0 01-2 2H4a2 2 0 01-2-2V4z" />
                                 </svg>
@@ -1570,16 +1990,19 @@ new class extends Component {
 
                             {{-- <span class="w-4 shrink-0"></span> --}}
 
-                            <svg class="size-5 shrink-0 {{ $iconColor }}" xmlns="http://www.w3.org/2000/svg"
-                                viewBox="0 0 24 24" fill="currentColor">
-                                <path fill-rule="evenodd"
-                                    d="M6 2.25A2.25 2.25 0 0 0 3.75 4.5v15A2.25 2.25 0 0 0 6 21.75h12a2.25 2.25 0 0 0 2.25-2.25V8.56a2.25 2.25 0 0 0-.66-1.59l-4.31-4.31A2.25 2.25 0 0 0 13.69 2H6Zm7.5 1.5v4.5h4.5l-4.5-4.5Z"
-                                    clip-rule="evenodd" />
-                            </svg>
+                            <button type="button" wire:click="openFileEditor('{{ $node['path'] }}')"
+                                class="inline-flex min-w-0 items-center gap-2 text-left cursor-pointer">
+                                <svg class="size-5 shrink-0 {{ $iconColor }}" xmlns="http://www.w3.org/2000/svg"
+                                    viewBox="0 0 24 24" fill="currentColor">
+                                    <path fill-rule="evenodd"
+                                        d="M6 2.25A2.25 2.25 0 0 0 3.75 4.5v15A2.25 2.25 0 0 0 6 21.75h12a2.25 2.25 0 0 0 2.25-2.25V8.56a2.25 2.25 0 0 0-.66-1.59l-4.31-4.31A2.25 2.25 0 0 0 13.69 2H6Zm7.5 1.5v4.5h4.5l-4.5-4.5Z"
+                                        clip-rule="evenodd" />
+                                </svg>
 
-                            <span class="truncate text-sm text-gray-700 dark:text-gray-300">
-                                {{ $node['name'] }}
-                            </span>
+                                <span class="truncate text-sm text-gray-700 dark:text-gray-300 hover:underline">
+                                    {{ $node['name'] }}
+                                </span>
+                            </button>
                         @endif
 
                     </div>
@@ -1589,118 +2012,180 @@ new class extends Component {
                         {{ $node['type'] === 'file' ? $node['size'] : '—' }}
                     </div>
 
-                    {{-- Actions --}}
-                    <div class="grid grid-cols-5 items-center justify-end gap-1">
-                        {{-- extract --}}
-                        @if ($node['type'] === 'file' && strtolower($node['extension'] ?? '') === 'zip')
-                            <button type="button" wire:click="extractArchive(@js($node['path']))"
-                                wire:confirm="Extract {{ $node['name'] }} to a new folder in this directory?"
-                                wire:loading.attr="disabled" wire:target="extractArchive" title="Extract archive"
-                                class="inline-flex size-8 items-center justify-center rounded-lg text-gray-500 transition-colors hover:bg-purple-50 hover:text-purple-600 dark:text-gray-400 dark:hover:bg-purple-500/10 dark:hover:text-purple-400">
-
-                                <x-lucide-square-arrow-up-right-exit class="w-3 h-3" />
-                            </button>
-                        @endif
-
-                        {{-- edit --}}
-                        @if (
-                            $node['type'] === 'file' &&
-                                in_array(strtolower($node['extension'] ?? ''),
-                                    [
-                                        'html',
-                                        'htm',
-                                        'css',
-                                        'scss',
-                                        'sass',
-                                        'less',
-                                        'js',
-                                        'mjs',
-                                        'cjs',
-                                        'ts',
-                                        'tsx',
-                                        'jsx',
-                                        'vue',
-                                        'php',
-                                        'phtml',
-                                        'py',
-                                        'json',
-                                        'xml',
-                                        'svg',
-                                        'md',
-                                        'txt',
-                                        'yml',
-                                        'yaml',
-                                        'toml',
-                                        'ini',
-                                        'sql',
-                                        'sh',
-                                        'bash',
-                                        'java',
-                                        'c',
-                                        'h',
-                                        'cpp',
-                                        'cs',
-                                        'go',
-                                        'rs',
-                                        'rb',
-                                        'dart',
-                                        'kt',
-                                        'swift',
-                                    ],
-                                    true))
-                            <button type="button" wire:click="openFileEditor(@js($node['path']))"
-                                wire:loading.attr="disabled" wire:target="openFileEditor"
-                                title="Edit {{ $node['name'] }}"
-                                class="inline-flex size-8 items-center justify-center rounded-lg text-gray-500 transition-colors hover:bg-blue-50 hover:text-blue-600 dark:text-gray-400 dark:hover:bg-blue-500/10 dark:hover:text-blue-400">
-
-                                <x-lucide-square-pen class="w-3 h-3" />
-                            </button>
-                        @endif
-
-                        {{-- Rename --}}
-                        <button type="button" wire:click="startRename(@js($node['path']))"
-                            wire:loading.attr="disabled" wire:target="startRename" title="Rename {{ $node['type'] }}"
-                            class="col-start-2 col-end-2 inline-flex size-8 items-center justify-center rounded-lg text-gray-500 transition-colors hover:bg-emerald-50 hover:text-emerald-600 dark:text-gray-400 dark:hover:bg-emerald-500/10 dark:hover:text-emerald-400">
-
-                            <x-lucide-pencil-line class="w-3 h-3" />
-                        </button>
-
-                        {{-- Copy --}}
-                        <button type="button" wire:click="startTransfer(@js($node['path']), 'copy')"
-                            wire:loading.attr="disabled" wire:target="startTransfer" title="Copy {{ $node['type'] }}"
-                            class="col-start-3 col-end-3 inline-flex size-8 items-center justify-center rounded-lg text-gray-500 transition-colors hover:bg-blue-50 hover:text-blue-600 dark:text-gray-400 dark:hover:bg-blue-500/10 dark:hover:text-blue-400">
-
-                            <x-lucide-copy class="w-3 h-3" />
-                        </button>
-
-                        {{-- Move --}}
-                        <button type="button" wire:click="startTransfer(@js($node['path']), 'move')"
-                            wire:loading.attr="disabled" wire:target="startTransfer" title="Move {{ $node['type'] }}"
-                            class="col-start-4 col-end-4 inline-flex size-8 items-center justify-center rounded-lg text-gray-500 transition-colors hover:bg-amber-50 hover:text-amber-600 dark:text-gray-400 dark:hover:bg-amber-500/10 dark:hover:text-amber-400">
-
-                            <x-lucide-scissors class="w-3 h-3" />
-                        </button>
-
-                        {{-- Delete --}}
-                        <button type="button"
-                            wire:click="deleteItem(
-                            @js($node['path']),
-                            @js($node['type'])
-                        )"
-                            wire:confirm="Yakin ingin menghapus {{ $node['name'] }}? {{ $node['type'] === 'folder' ? 'Seluruh isi folder juga akan dihapus.' : '' }}"
-                            wire:loading.attr="disabled" wire:target="deleteItem" title="Delete {{ $node['type'] }}"
-                            class="col-start-5 col-end-5 inline-flex size-8 items-center justify-center rounded-lg text-gray-500 transition-colors hover:bg-red-100 hover:text-red-600 focus:outline-none focus:ring-2 focus:ring-red-300 disabled:opacity-50 dark:text-gray-400 dark:hover:bg-red-900/30 dark:hover:text-red-400">
-
-                            <x-lucide-trash class="w-3 h-3" />
-                        </button>
-
-                    </div>
-
                     {{-- Modified --}}
                     <div class="truncate text-right text-xs text-gray-500 dark:text-gray-400">
                         {{ $node['type'] === 'file' ? $node['modified'] : '—' }}
                     </div>
 
+                    {{-- Actions --}}
+                    <div x-data="{ open: false }" @click.outside="open = false" @keydown.escape.window="open = false"
+                        class="relative flex items-center justify-end">
+                        {{-- Dropdown Trigger --}}
+                        <button type="button" @click="open = !open" :aria-expanded="open" aria-label="File actions"
+                            title="More actions"
+                            class="inline-flex size-8 items-center justify-center rounded-lg
+                                    text-gray-500 transition-colors
+                                    hover:bg-gray-100 hover:text-gray-900
+                                    focus:outline-none focus:ring-2 focus:ring-primary-500
+                                    dark:text-gray-400 dark:hover:bg-gray-700 dark:hover:text-white">
+                            <x-lucide-ellipsis-vertical class="size-4" />
+                        </button>
+
+                        {{-- Dropdown Menu --}}
+                        <div x-cloak x-show="open" x-transition:enter="transition ease-out duration-100"
+                            x-transition:enter-start="opacity-0 scale-95" x-transition:enter-end="opacity-100 scale-100"
+                            x-transition:leave="transition ease-in duration-75"
+                            x-transition:leave-start="opacity-100 scale-100" x-transition:leave-end="opacity-0 scale-95"
+                            class="absolute right-0 top-full z-50 mt-1 w-48
+                                    overflow-hidden rounded-xl border border-gray-200
+                                    bg-white py-1 shadow-lg
+                                    dark:border-gray-700 dark:bg-gray-800"
+                            @click="open = false">
+
+                            {{-- Download --}}
+                            <button type="button" wire:click="downloadItem(@js($node['path']))"
+                                wire:loading.attr="disabled" wire:target="downloadItem"
+                                class="flex w-full items-center gap-3 px-3 py-2
+                                        text-sm text-gray-700 transition-colors
+                                        hover:bg-indigo-50 hover:text-indigo-600
+                                        disabled:opacity-50
+                                        dark:text-gray-300 dark:hover:bg-indigo-500/10
+                                        dark:hover:text-indigo-400">
+                                <x-lucide-download class="size-4" />
+                                <span>Download</span>
+                            </button>
+
+                            {{-- Edit --}}
+                            @if (
+                                $node['type'] === 'file' &&
+                                    in_array(strtolower($node['extension'] ?? ''),
+                                        [
+                                            'html',
+                                            'htm',
+                                            'css',
+                                            'scss',
+                                            'sass',
+                                            'less',
+                                            'js',
+                                            'mjs',
+                                            'cjs',
+                                            'ts',
+                                            'tsx',
+                                            'jsx',
+                                            'vue',
+                                            'php',
+                                            'phtml',
+                                            'py',
+                                            'json',
+                                            'xml',
+                                            'svg',
+                                            'md',
+                                            'txt',
+                                            'yml',
+                                            'yaml',
+                                            'toml',
+                                            'ini',
+                                            'sql',
+                                            'sh',
+                                            'bash',
+                                            'java',
+                                            'c',
+                                            'h',
+                                            'cpp',
+                                            'cs',
+                                            'go',
+                                            'rs',
+                                            'rb',
+                                            'dart',
+                                            'kt',
+                                            'swift',
+                                        ],
+                                        true))
+                                <button type="button" wire:click="openFileEditor(@js($node['path']))"
+                                    wire:loading.attr="disabled" wire:target="openFileEditor"
+                                    class="flex w-full items-center gap-3 px-3 py-2
+                                            text-sm text-gray-700 transition-colors
+                                            hover:bg-blue-50 hover:text-blue-600
+                                            disabled:opacity-50
+                                            dark:text-gray-300 dark:hover:bg-blue-500/10
+                                            dark:hover:text-blue-400">
+                                    <x-lucide-pencil-line class="size-4" />
+                                    <span>Edit</span>
+                                </button>
+                            @endif
+
+                            {{-- Extract --}}
+                            @if ($node['type'] === 'file' && strtolower($node['extension'] ?? '') === 'zip')
+                                <button type="button" wire:click="extractArchive(@js($node['path']))"
+                                    wire:loading.attr="disabled" wire:target="extractArchive"
+                                    class="flex w-full items-center gap-3 px-3 py-2
+                                            text-sm text-gray-700 transition-colors
+                                            hover:bg-purple-50 hover:text-purple-600
+                                            disabled:opacity-50
+                                            dark:text-gray-300 dark:hover:bg-purple-500/10
+                                            dark:hover:text-purple-400">
+                                    <x-lucide-archive-restore class="size-4" />
+                                    <span>Extract Archive</span>
+                                </button>
+                            @endif
+
+                            {{-- Rename --}}
+                            <button type="button" wire:click="startRename(@js($node['path']))"
+                                wire:loading.attr="disabled" wire:target="startRename"
+                                class="flex w-full items-center gap-3 px-3 py-2
+                                        text-sm text-gray-700 transition-colors
+                                        hover:bg-emerald-50 hover:text-emerald-600
+                                        disabled:opacity-50
+                                        dark:text-gray-300 dark:hover:bg-emerald-500/10
+                                        dark:hover:text-emerald-400">
+                                <x-lucide-text-cursor-input class="size-4" />
+                                <span>Rename</span>
+                            </button>
+
+                            {{-- Copy --}}
+                            <button type="button" wire:click="startTransfer(@js($node['path']), 'copy')"
+                                wire:loading.attr="disabled" wire:target="startTransfer"
+                                class="flex w-full items-center gap-3 px-3 py-2
+                                        text-sm text-gray-700 transition-colors
+                                        hover:bg-blue-50 hover:text-blue-600
+                                        disabled:opacity-50
+                                        dark:text-gray-300 dark:hover:bg-blue-500/10
+                                        dark:hover:text-blue-400">
+                                <x-lucide-copy class="size-4" />
+                                <span>Copy</span>
+                            </button>
+
+                            {{-- Move --}}
+                            <button type="button" wire:click="startTransfer(@js($node['path']), 'move')"
+                                wire:loading.attr="disabled" wire:target="startTransfer"
+                                class="flex w-full items-center gap-3 px-3 py-2
+                                        text-sm text-gray-700 transition-colors
+                                        hover:bg-amber-50 hover:text-amber-600
+                                        disabled:opacity-50
+                                        dark:text-gray-300 dark:hover:bg-amber-500/10
+                                        dark:hover:text-amber-400">
+                                <x-lucide-scissors class="size-4" />
+                                <span>Move</span>
+                            </button>
+
+                            {{-- Divider --}}
+                            <div class="my-1 border-t border-gray-100 dark:border-gray-700"></div>
+
+                            {{-- Delete --}}
+                            <button type="button"
+                                wire:click="deleteItem(@js($node['path']), @js($node['type']))"
+                                wire:confirm="Yakin ingin menghapus {{ $node['name'] }}? {{ $node['type'] === 'folder' ? 'Seluruh isi folder juga akan dihapus.' : '' }}"
+                                wire:loading.attr="disabled" wire:target="deleteItem"
+                                class="flex w-full items-center gap-3 px-3 py-2
+                                        text-sm text-red-600 transition-colors
+                                        hover:bg-red-50 disabled:opacity-50
+                                        dark:text-red-400 dark:hover:bg-red-500/10">
+                                <x-lucide-trash-2 class="size-4" />
+                                <span>Delete</span>
+                            </button>
+
+                        </div>
+                    </div>
 
                 </div>
 
