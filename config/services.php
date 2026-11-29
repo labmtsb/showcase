@@ -35,4 +35,18 @@ return [
         ],
     ],
 
+    'sqids' => [
+        'id' => [
+            'alphabet' => env(
+                'USER_ID_SQIDS_ALPHABET',
+                'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789'
+            ),
+
+            'min_length' => (int) env(
+                'USER_ID_SQIDS_MIN_LENGTH',
+                8
+            ),
+        ],
+    ],
+
 ];

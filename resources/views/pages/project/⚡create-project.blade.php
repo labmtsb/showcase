@@ -23,18 +23,39 @@ new class extends Component {
             ],
         );
 
+        $slug = Str::slug($this->projectName);
+
         $path = 'projects/' . Auth::id() . '/' . Str::slug($this->projectName) . '/';
 
-        $project = Project::create([
-            'user_id' => Auth::id(),
-            'project_name' => $this->projectName,
-            'slug' => Str::slug($this->projectName),
-            'path' => $path,
-        ]);
+        $disk = Storage::disk('local');
 
-        // buat folder project di storage
-        if (!Storage::disk('local')->exists($path)) {
-            Storage::disk('local')->makeDirectory($path);
+        $project = null;
+
+        try {
+            $project = Project::create([
+                'user_id' => Auth::id(),
+                'project_name' => $this->projectName,
+                'slug' => $slug,
+                'path' => $path,
+            ]);
+
+            $disk->makeDirectory($path);
+
+            $html = view('templates.project-starter', [
+                'projectName' => $project->project_name,
+            ])->render();
+
+            if (!$disk->put($path . 'index.html', $html)) {
+                throw new \RuntimeException('Failed to create starter file.');
+            }
+        } catch (\Throwable $e) {
+            // Rollback project record if already created
+            $project?->delete();
+
+            // Remove incomplete project directory
+            $disk->deleteDirectory($path);
+
+            throw $e;
         }
 
         $this->reset(['projectName']);
@@ -49,15 +70,6 @@ new class extends Component {
 ?>
 
 <div>
-    <x-button type="button" label=""
-        @click="$dispatch('open-modal', {
-                name: 'addNewProjectModal'
-            })">
-        <x-lucide-plus class="w-5 h-5 mr-1" />
-
-        Add new project
-    </x-button>
-
     <x-modal name="addNewProjectModal" title="Add new project">
 
         <x-form livewire action="save">

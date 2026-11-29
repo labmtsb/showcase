@@ -1,11 +1,72 @@
 <?php
 
 use Livewire\Component;
+use App\Models\Project;
+use Livewire\Attributes\On;
+use Illuminate\Support\Facades\Auth;
 
 new class extends Component {
     public string $title = 'Home';
 
     public array $breadcrumb = [];
+
+    public array $stats = [];
+
+    public bool $statsLoading = true;
+
+    public $recentProjects = null;
+
+    public bool $recentProjectsLoading = true;
+
+    public function mount()
+    {
+        $this->loadStats();
+    }
+
+    public function loadDashboard()
+    {
+        $this->loadStats();
+        $this->loadRecentProjects();
+    }
+
+    public function loadStats()
+    {
+        $this->statsLoading = true;
+
+        $result = Project::query()
+            ->where('user_id', Auth::id())
+            ->selectRaw(
+                '
+                COUNT(*) as total_projects,
+                COALESCE(SUM(likes), 0) as total_likes,
+                COALESCE(SUM(comments), 0) as total_comments,
+                COALESCE(AVG(grade), 0) as average_grade
+            ',
+            )
+            ->first();
+
+        $this->stats = [
+            'projects' => $result->total_projects,
+            'likes' => $result->total_likes,
+            'comments' => $result->total_comments,
+            'grade' => round($result->average_grade, 1),
+        ];
+
+        $this->statsLoading = false;
+    }
+
+    public function loadRecentProjects()
+    {
+        $this->recentProjects = Project::query()->where('user_id', Auth::id())->latest('updated_at')->limit(3)->get();
+
+        $this->recentProjectsLoading = false;
+    }
+
+    #[On('projects-updated')]
+    public function refreshDashboard()
+    {
+        $this->loadDashboard();
+    }
 
     public function rendering($view)
     {
@@ -17,6 +78,74 @@ new class extends Component {
 };
 ?>
 
-<div>
-    {{-- Order your soul. Reduce your wants. - Augustine --}}
+<div class="space-y-4">
+
+    <div class="flex justify-between items-center mb-4">
+
+        <h2 class="text-xl font-semibold text-heading">
+            Home
+        </h2>
+
+    </div>
+
+    {{-- stats cards --}}
+    <div class="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+
+        <x-stats-card title="Total Projects" :value="number_format($stats['projects'])" description="Projects you have created" variant="brand"
+            :loading="$statsLoading" href="{{ route('projects') }}">
+            <x-slot:icon>
+                <x-lucide-folder-kanban class="w-5 h-5" />
+            </x-slot:icon>
+        </x-stats-card>
+
+        <x-stats-card title="Total Likes" :value="number_format($stats['likes'])" description="Likes across all projects" :loading="$statsLoading"
+            variant="danger">
+            <x-slot:icon>
+                <x-lucide-heart class="w-5 h-5" />
+            </x-slot:icon>
+        </x-stats-card>
+
+        <x-stats-card title="Total Comments" :value="number_format($stats['comments'])" description="Comments across all projects"
+            :loading="$statsLoading" variant="info">
+            <x-slot:icon>
+                <x-lucide-message-circle class="w-5 h-5" />
+            </x-slot:icon>
+        </x-stats-card>
+
+        <x-stats-card title="Average Grade" :value="$stats['grade']" description="Average grade of your projects"
+            variant="success" :loading="$statsLoading">
+            <x-slot:icon>
+                <x-lucide-chart-no-axes-combined class="w-5 h-5" />
+            </x-slot:icon>
+        </x-stats-card>
+
+    </div>
+
+
+    {{-- Recent Projects --}}
+    <div wire:init="loadRecentProjects">
+
+        <x-recent-projects :data="$recentProjects" :loading="$recentProjectsLoading" title="Recent Projects"
+            description="Your recently updated projects" :limit="3" skeleton="3" empty-title="No projects yet"
+            empty-description="Start creating your first project." view-all-url="{{ route('projects') }}">
+
+            {{-- Empty Action --}}
+            <x-slot:emptyAction>
+                <x-button type="button" label=""
+                    @click="$dispatch('open-modal', {
+                        name: 'addNewProjectModal'
+                    })">
+                    <x-lucide-plus class="w-4 h-4 mr-1" />
+                    Create your first project
+                </x-button>
+            </x-slot:emptyAction>
+
+        </x-recent-projects>
+
+    </div>
+
+    <livewire:pages::project.create-project />
+
+
+
 </div>

@@ -61,20 +61,18 @@ new class extends Component {
             All associated project data may also be affected.
         </p>
 
-        <div class="flex items-center gap-3">
+        <x-form livewire action="deleteProject">
 
-            <x-form livewire action="deleteProject">
+            <div class="flex items-center justify-end gap-3">
+                <x-button type="button" label="Cancel" variant="secondary"
+                    @click="$dispatch('close-modal', {
+                        name: 'deleteProjectModal'
+                    })" />
 
                 <x-button type="submit" label="Delete project" loading-label="Deleting project..." variant="danger"
                     target="deleteProject" />
+            </div>
+        </x-form>
 
-            </x-form>
-
-            <x-button type="button" label="Cancel" variant="secondary"
-                @click="$dispatch('close-modal', {
-                name: 'deleteProjectModal'
-            })" />
-
-        </div>
     </x-modal>
 </div>

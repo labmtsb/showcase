@@ -17,17 +17,23 @@ new class extends Component {
 };
 ?>
 
-{{-- <div x-on:projects-updated.window="$wire.$island('projects').$refresh()"> --}}
 <div wire:init="loadProjects" x-on:projects-updated.window="$wire.$island('projects').loadProjects()">
 
     {{-- Toolbar --}}
-    <div class="flex justify-between items-center mb-4">
+    <div class="flex justify-between items-start mb-4">
 
         <h2 class="text-xl font-semibold text-heading">
             Projects
         </h2>
 
-        <livewire:pages::project.create-project />
+        <x-button type="button" label=""
+            @click="$dispatch('open-modal', {
+                name: 'addNewProjectModal'
+            })">
+            <x-lucide-plus class="w-5 h-5 mr-1" />
+
+            Add new project
+        </x-button>
 
     </div>
 
@@ -63,7 +69,8 @@ new class extends Component {
         //     'field' => 'comments',
         // ],
     ]" :loading="$projects === null" :row-actions="fn($project) => view('pages.project.partials.actions', ['project' => $project])" actions-label="Actions"
-        skeleton="3" empty-title="No projects found" empty-description="Start by creating your first project." hoverable>
+        skeleton="3" empty-title="No projects found" empty-description="Start by creating your first project."
+        hoverable>
 
         {{-- Empty action --}}
         <x-slot:emptyAction>
@@ -79,5 +86,7 @@ new class extends Component {
 
     </x-data-table>
 
+    <livewire:pages::project.create-project />
     <livewire:pages::project.delete-project />
+
 </div>

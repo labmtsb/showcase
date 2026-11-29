@@ -1,13 +1,21 @@
+<?php
+
+use App\Services\IdEncoder;
+
+?>
+
 <div class="inline-flex rounded-base shadow-xs -space-x-px" role="group">
 
     {{-- View --}}
-    <a href="{{ route('preview', ['id' => $project->id]) }}" type="button" wire:navigate.hover
+    <a href="{{ route('preview', ['id' => app(IdEncoder::class)->encode($project->id)]) }}" type="button"
+        wire:navigate.hover
         class="cursor-pointer text-body bg-neutral-primary-soft border border-default hover:bg-neutral-secondary-medium font-medium rounded-s-base text-sm px-3 py-2">
         Preview
     </a>
 
     {{-- Manage --}}
-    <a href="{{ route('manage', ['id' => $project->id]) }}" type="button" wire:navigate.hover
+    <a href="{{ route('manage', ['id' => app(IdEncoder::class)->encode($project->id)]) }}" type="button"
+        wire:navigate.hover
         class="cursor-pointer text-body bg-neutral-primary-soft border border-default hover:bg-neutral-secondary-medium font-medium text-sm px-3 py-2">
         Manage
     </a>

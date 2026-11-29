@@ -20,6 +20,12 @@ Route::group(['middleware' => ['auth']], function () {
     Route::livewire('/profile', 'pages::profile.show-profile')->name('profile');
 });
 
+Route::middleware(['admin'])->group(function () {
+
+    Route::livewire('/users', 'pages::user.show-user')
+        ->name('users');
+});
+
 Route::get('/share/{token}/{user}/{project}/{path?}', [ProjectPreviewController::class, 'shared'])
     ->where([
         'token' => '[A-Za-z0-9]+',

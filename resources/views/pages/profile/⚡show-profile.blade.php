@@ -18,6 +18,14 @@ new class extends Component {
 ?>
 
 <div class="space-y-4">
+    <div class="flex justify-between items-center mb-4">
+
+        <h2 class="text-xl font-semibold text-heading">
+            Profile
+        </h2>
+
+    </div>
+
 
     <x-card size="xl" padding="md">
         <livewire:pages::profile.avatar />

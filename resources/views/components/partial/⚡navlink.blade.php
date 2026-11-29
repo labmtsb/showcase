@@ -12,7 +12,7 @@ new class extends Component {
         [
             'label' => 'Projects',
             'route' => '/projects',
-            'icon' => 'folder-root',
+            'icon' => 'folder-kanban',
         ],
         [
             'label' => 'Profile',

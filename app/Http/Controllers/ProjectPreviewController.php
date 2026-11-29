@@ -4,9 +4,9 @@ namespace App\Http\Controllers;
 
 use App\Models\Project;
 use App\Models\User;
+use App\Services\IdEncoder;
 use App\Services\ProjectAccessService;
 use App\Services\ProjectFileStreamer;
-use App\Services\UserIdEncoder;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Storage;
 use Symfony\Component\HttpFoundation\StreamedResponse;
@@ -20,9 +20,9 @@ class ProjectPreviewController extends Controller
 
     public function show(Request $request, string $user, string $project, ?string $path = null): StreamedResponse
     {
-        $user = app(UserIdEncoder::class)->decode($user);
+        $user = app(IdEncoder::class)->decode($user);
 
-        abort_if(! $user, 404);
+        abort_if(! $user, 403);
 
         $owner = User::findOrFail($user);
 
@@ -50,7 +50,7 @@ class ProjectPreviewController extends Controller
             default => false,
         };
 
-        abort_unless($canAccess, 404);
+        abort_unless($canAccess, 403);
 
         $path = $path ?: $project->entry_point;
 
@@ -95,7 +95,7 @@ class ProjectPreviewController extends Controller
 
         abort_unless(
             in_array($extension, $allowedExtensions, true),
-            404
+            403
         );
 
         $filePath = sprintf(
@@ -143,7 +143,7 @@ class ProjectPreviewController extends Controller
         ?string $path = null
     ): StreamedResponse {
 
-        $user = app(UserIdEncoder::class)->decode($user);
+        $user = app(IdEncoder::class)->decode($user);
 
         // Find project owner.
         $owner = User::findOrFail($user);

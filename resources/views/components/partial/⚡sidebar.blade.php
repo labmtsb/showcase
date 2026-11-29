@@ -19,6 +19,13 @@ new class extends Component {
                 <ul class="space-y-2 font-medium mt-8">
                     <livewire:partial.navlink />
                 </ul>
+
+                @role('admin')
+                    <ul class="space-y-2 font-medium border-t border-default pt-4 mt-4">
+                        <livewire:partial.navadmin />
+                    </ul>
+                @endrole
+
             </div>
         </aside>
     @endauth

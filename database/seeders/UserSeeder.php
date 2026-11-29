@@ -2,10 +2,8 @@
 
 namespace Database\Seeders;
 
-use App\Models\Project;
 use App\Models\User;
 use Illuminate\Database\Seeder;
-use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
 
 class UserSeeder extends Seeder
@@ -25,23 +23,13 @@ class UserSeeder extends Seeder
         ]);
 
         // create user
-        DB::transaction(function () {
-            $user = User::create([
-                'name' => 'User',
-                'email' => 'user@lab.net',
-                'username' => 'user5758',
-                'nis' => '123456789',
-                'role' => 'user',
-                'password' => Hash::make('user88'),
-            ]);
-
-            Project::create([
-                'user_id' => $user->id,
-                'project_name' => 'Test Project',
-                'slug' => 'test-project',
-                'path' => 'storage/app/',
-            ]);
-        });
-
+        User::create([
+            'name' => 'User',
+            'email' => 'user@lab.net',
+            'username' => 'user5758',
+            'nis' => '123456789',
+            'role' => 'user',
+            'password' => Hash::make('user88'),
+        ]);
     }
 }

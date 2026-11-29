@@ -21,7 +21,7 @@ new class extends Component {
                         </button>
                     @endauth
 
-                    <livewire:partial.logo />
+                    <livewire:partial.logo class="ps-2.5" />
 
                 </div>
                 <div class="flex items-center">
