@@ -13,7 +13,7 @@ new class extends Component {
     {
         $this->validate([
             'name' => ['required'],
-            'nis' => ['required', 'min:10', 'max:15'],
+            'nis' => ['required', 'min:10', 'max:22'],
         ]);
 
         $user = null;

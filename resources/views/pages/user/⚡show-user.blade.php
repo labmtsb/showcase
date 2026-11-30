@@ -2,6 +2,7 @@
 
 use App\Models\User;
 use Livewire\Component;
+use Livewire\Attributes\On;
 use Livewire\WithPagination;
 use Livewire\Attributes\Computed;
 
@@ -71,20 +72,26 @@ new class extends Component {
     {
         $users = $this->users;
 
-        if (!$users || $users->getCollection()->isEmpty()) {
+        if (!$users || $users->isEmpty()) {
             return false;
         }
 
         $pageIds = $users->getCollection()->pluck('id')->map(fn($id) => (int) $id)->all();
 
-        return count(array_diff($pageIds, array_map('intval', $this->selectedUserIds))) === 0;
+        $selectedIds = array_map('intval', $this->selectedUserIds);
+
+        return !empty($pageIds) && empty(array_diff($pageIds, $selectedIds));
     }
 
-    public function toggleSelectAll(): void
+    public function toggleSelectAll(bool $checked): void
     {
         $users = $this->users;
 
-        if (!$users) {
+        if (!$users || $users->isEmpty()) {
+            $this->selectedUserIds = [];
+
+            unset($this->allCurrentPageSelected);
+
             return;
         }
 
@@ -92,34 +99,57 @@ new class extends Component {
 
         $selectedIds = array_map('intval', $this->selectedUserIds);
 
-        // Jika seluruh record halaman ini sudah dipilih,
-        // batalkan pilihan pada halaman ini.
-        if (count(array_diff($pageIds, $selectedIds)) === 0) {
+        if ($checked) {
+            // Tambahkan seluruh ID halaman aktif.
+            $this->selectedUserIds = array_values(array_unique([...$selectedIds, ...$pageIds]));
+        } else {
+            // Hapus pilihan hanya pada halaman aktif.
             $this->selectedUserIds = array_values(array_diff($selectedIds, $pageIds));
-
-            return;
         }
 
-        // Tambahkan seluruh ID halaman ini tanpa duplikasi.
-        $this->selectedUserIds = array_values(array_unique([...$selectedIds, ...$pageIds]));
+        unset($this->allCurrentPageSelected);
+    }
+
+    #[On('users-updated')]
+    public function refreshUsers(): void
+    {
+        // Bersihkan seluruh pilihan.
+        $this->selectedUserIds = [];
+
+        // Reset pagination.
+        $this->resetPage();
+
+        // Invalidasi computed properties.
+        unset($this->users);
+        unset($this->allCurrentPageSelected);
     }
 };
 ?>
 
-<div wire:init="loadUsers" x-on:users-updated.window="$wire.$island('users').loadUsers()">
+<div wire:init="loadUsers">
     {{-- Toolbar --}}
     <div class="flex justify-between items-start mb-4">
         <h2 class="text-xl font-semibold text-heading">
             Users
         </h2>
 
-        <x-button type="button" label=""
-            @click="$dispatch('open-modal', {
-                name: 'addNewUserModal'
-            })">
-            <x-lucide-plus class="w-5 h-5 mr-1" />
-            Add new user
-        </x-button>
+        <div>
+            <x-button type="button" label="" variant="secondary"
+                @click="$dispatch('open-modal', {
+                    name: 'bulkCreateUsersModal'
+                })">
+                <x-lucide-list-end class="w-5 h-5 mr-1" />
+                Bulk add users
+            </x-button>
+            <x-button type="button" label=""
+                @click="$dispatch('open-modal', {
+                    name: 'addNewUserModal'
+                })">
+                <x-lucide-plus class="w-5 h-5 mr-1" />
+                Add new user
+            </x-button>
+        </div>
+
     </div>
 
     {{-- Data Table --}}
@@ -150,9 +180,9 @@ new class extends Component {
         {{-- Selection Actions --}}
         <x-slot:selectionActions>
             <x-button type="button" variant="danger" label=""
-                @click="$dispatch('open-modal', {
-                name: 'deleteSelectedUsersModal'
-            })">
+                @click="$dispatch('confirm-delete-selected-user', {
+                    ids: $wire.selectedUserIds
+                })">
                 <x-lucide-trash-2 class="w-4 h-4 mr-1" />
 
                 Delete ({{ count($selectedUserIds) }})
@@ -173,5 +203,7 @@ new class extends Component {
 
     {{-- Child Components --}}
     <livewire:pages::user.create-user />
+    <livewire:pages::user.bulk-create-user />
     <livewire:pages::user.delete-user />
+    <livewire:pages::user.delete-selected-user />
 </div>

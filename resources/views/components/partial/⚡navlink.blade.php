@@ -15,6 +15,11 @@ new class extends Component {
             'icon' => 'folder-kanban',
         ],
         [
+            'label' => 'Showcase',
+            'route' => '/showcase',
+            'icon' => 'layers',
+        ],
+        [
             'label' => 'Profile',
             'route' => '/profile',
             'icon' => 'user-cog',

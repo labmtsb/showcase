@@ -1,4 +1,5 @@
 <?php
+
 namespace Database\Seeders;
 
 use App\Models\User;
@@ -17,11 +18,11 @@ class SiswaSeeder extends Seeder
 
         for ($i = 0; $i < 30; $i++) {
             User::create([
-                'name'     => $faker->name(),
-                'email'    => $faker->unique()->safeEmail(),
+                'name' => $faker->name(),
+                'email' => $faker->unique()->safeEmail(),
                 'username' => $faker->unique()->userName(),
-                'nis'      => $faker->unique()->numerify('###############'),
-                'role'     => 'user',
+                'nis' => $faker->unique()->numerify('###############'),
+                'role' => 'user',
                 'password' => Hash::make('123456'),
             ]);
         }

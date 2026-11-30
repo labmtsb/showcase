@@ -126,9 +126,9 @@
 
                     @if ($selectable)
                         <th scope="col" class="{{ $cellPadding }} w-4">
-                            <input type="checkbox" @checked($allSelected) wire:click="{{ $selectAllAction }}"
-                                class="w-4 h-4 text-brand bg-neutral-primary border-default rounded-sm focus:ring-brand-medium cursor-pointer"
-                                aria-label="Select all records">
+                            <input type="checkbox" @checked($allSelected)
+                                wire:change="{{ $selectAllAction }}($event.target.checked)"
+                                class="w-4 h-4 text-brand bg-neutral-primary-soft border-default rounded focus:ring-brand" />
                         </th>
                     @endif
 
@@ -222,8 +222,7 @@
                                 <td class="{{ $cellPadding }}">
                                     <input type="checkbox" value="{{ $row->id }}"
                                         wire:model.live="{{ $selectedModel }}"
-                                        class="w-4 h-4 text-brand bg-neutral-primary border-default rounded-sm focus:ring-brand-medium cursor-pointer"
-                                        aria-label="Select record {{ $row->id }}">
+                                        class="w-4 h-4 text-brand bg-neutral-primary-soft border-default rounded focus:ring-brand" />
                                 </td>
                             @endif
 

@@ -15,8 +15,8 @@ return new class extends Migration
             $table->id();
             $table->string('name');
             $table->string('email')->unique();
-            $table->string('username', 15)->unique();
-            $table->string('nis', 15)->unique()->nullable();
+            $table->string('username', 64)->unique();
+            $table->string('nis', 22)->unique()->nullable();
             $table->enum('role', ['admin', 'user'])->default('user');
             $table->string('password');
             $table->string('avatar', 64)->default('storage/avatars/8.svg');

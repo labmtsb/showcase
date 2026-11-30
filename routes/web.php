@@ -18,12 +18,15 @@ Route::group(['middleware' => ['auth']], function () {
     Route::livewire('/projects/{id}/preview', 'pages::project.preview.preview-project')->name('preview');
 
     Route::livewire('/profile', 'pages::profile.show-profile')->name('profile');
+
+    Route::livewire('/showcase', 'pages::showcase.index')->name('showcase');
 });
 
 Route::middleware(['admin'])->group(function () {
 
-    Route::livewire('/users', 'pages::user.show-user')
-        ->name('users');
+    Route::livewire('/users', 'pages::user.show-user')->name('users');
+
+    Route::livewire('/users/{user}/edit', 'pages::user.edit.edit-user')->name('users.edit');
 });
 
 Route::get('/share/{token}/{user}/{project}/{path?}', [ProjectPreviewController::class, 'shared'])
@@ -35,6 +38,7 @@ Route::get('/share/{token}/{user}/{project}/{path?}', [ProjectPreviewController:
     ])->name('project.share');
 
 Route::get('/{user}/{project}/{path?}', [ProjectPreviewController::class, 'show'])
+    ->middleware(['admin'])
     ->where([
         'user' => '[A-Za-z0-9_-]+',
         'project' => '[a-zA-Z0-9_-]+',
