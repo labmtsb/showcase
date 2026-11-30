@@ -291,7 +291,7 @@ new class extends Component {
                     <dd class="text-md font-medium">
                         <a href="{{ route('preview', ['id' => app(IdEncoder::class)->encode($project->id)]) }}"
                             target="_blank" class="text-brand underline flex">
-                            <span class="truncate max-w-[calc(100%-1em)]">
+                            <span class="truncate max-w-[80%]">
                                 {{ route('preview', ['id' => app(IdEncoder::class)->encode($project->id)]) }}
                             </span>
                             <x-lucide-square-arrow-up-right-exit class="w-3 h-3" />
