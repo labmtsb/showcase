@@ -69,8 +69,8 @@ new class extends Component {
         //     'field' => 'comments',
         // ],
     ]" :loading="$projects === null" :row-actions="fn($project) => view('pages.project.partials.actions', ['project' => $project])" actions-label="Actions"
-        skeleton="3" empty-title="No projects found" empty-description="Start by creating your first project."
-        hoverable>
+        skeleton="3" hoverable empty-title="No projects found"
+        empty-description="Start by creating your first project.">
 
         {{-- Empty action --}}
         <x-slot:emptyAction>

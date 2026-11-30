@@ -39,6 +39,10 @@
 
     // Selection
     'selectable' => false,
+    'selectedModel' => 'selectedIds',
+    'allSelected' => false,
+    'selectAllAction' => 'toggleSelectAll',
+    'selectedCount' => 0,
 
     // Custom classes
     'tableClass' => '',
@@ -73,23 +77,26 @@
         $wrapperClass,
     ]) }}>
     {{-- Toolbar --}}
-    @if ($searchable || isset($toolbar))
+    @if ($searchable || isset($toolbar) || ($selectable && $selectedCount > 0 && isset($selectionActions)))
         <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-4">
 
             @if ($searchable)
                 <div class="relative w-full sm:max-w-xs">
 
                     <div class="absolute inset-y-0 start-0 flex items-center ps-3 pointer-events-none">
-                        <svg class="w-4 h-4 text-body" xmlns="http://www.w3.org/2000/svg" fill="none"
-                            viewBox="0 0 24 24">
-                            <path stroke="currentColor" stroke-linecap="round" stroke-width="2"
-                                d="m21 21-4.3-4.3M19 10.5a8.5 8.5 0 1 1-17 0 8.5 8.5 0 0 1 17 0Z" />
-                        </svg>
+                        <x-lucide-search class="w-4 h-4 text-body" />
                     </div>
 
                     <input type="search" placeholder="{{ $searchPlaceholder }}"
                         {{ $attributes->whereStartsWith('wire:model') }}
                         class="block w-full ps-10 p-2.5 text-sm text-body bg-neutral-primary border border-default rounded-base focus:ring-2 focus:ring-brand-medium focus:border-brand" />
+                </div>
+            @endif
+
+            {{-- Selection Actions --}}
+            @if ($selectable && $selectedCount > 0 && isset($selectionActions))
+                <div class="flex items-center gap-2">
+                    {{ $selectionActions }}
                 </div>
             @endif
 
@@ -119,8 +126,9 @@
 
                     @if ($selectable)
                         <th scope="col" class="{{ $cellPadding }} w-4">
-                            <input type="checkbox"
-                                class="w-4 h-4 text-brand bg-neutral-primary border-default rounded-sm focus:ring-brand-medium">
+                            <input type="checkbox" @checked($allSelected) wire:click="{{ $selectAllAction }}"
+                                class="w-4 h-4 text-brand bg-neutral-primary border-default rounded-sm focus:ring-brand-medium cursor-pointer"
+                                aria-label="Select all records">
                         </th>
                     @endif
 
@@ -212,8 +220,10 @@
 
                             @if ($selectable)
                                 <td class="{{ $cellPadding }}">
-                                    <input type="checkbox" value="{{ $row->id ?? $loop->index }}"
-                                        class="w-4 h-4 text-brand bg-neutral-primary border-default rounded-sm focus:ring-brand-medium">
+                                    <input type="checkbox" value="{{ $row->id }}"
+                                        wire:model.live="{{ $selectedModel }}"
+                                        class="w-4 h-4 text-brand bg-neutral-primary border-default rounded-sm focus:ring-brand-medium cursor-pointer"
+                                        aria-label="Select record {{ $row->id }}">
                                 </td>
                             @endif
 
@@ -248,19 +258,31 @@
         </table>
     </div>
 
-    {{-- Footer --}}
-    @if (isset($footer) || ($paginate && method_exists($data, 'links')))
-        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-4 border-t border-default">
+    {{-- Pagination --}}
+    @if ($paginate && $data instanceof \Illuminate\Pagination\LengthAwarePaginator)
+        <div class="flex flex-col sm:flex-row items-center justify-between gap-4 px-4 py-4 border-t border-default">
 
-            @if (isset($footer))
-                {{ $footer }}
-            @endif
+            {{-- Information --}}
+            <div class="text-sm text-body">
+                Showing
+                <span class="font-medium text-heading">
+                    {{ $data->firstItem() ?? 0 }}
+                </span>
+                to
+                <span class="font-medium text-heading">
+                    {{ $data->lastItem() ?? 0 }}
+                </span>
+                of
+                <span class="font-medium text-heading">
+                    {{ $data->total() }}
+                </span>
+                results
+            </div>
 
-            @if ($paginate && method_exists($data, 'links'))
-                <div>
-                    {{ $data->links() }}
-                </div>
-            @endif
+            {{-- Pagination Links --}}
+            <div>
+                {{ $data->links('components.pagination') }}
+            </div>
 
         </div>
     @endif

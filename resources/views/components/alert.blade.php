@@ -19,12 +19,12 @@
         ],
         'warning' => [
             'title' => 'Warning!',
-            'class' => 'text-fg-warning-strong bg-warning-soft',
+            'class' => 'text-amber-800 bg-amber-100 dark:text-amber-200 dark:bg-amber-900/30',
             'icon' => 'badge-exclamation-point',
         ],
         'info' => [
             'title' => 'Info!',
-            'class' => 'text-fg-info-strong bg-info-soft',
+            'class' => 'text-sky-800 bg-sky-100 dark:text-sky-200 dark:bg-sky-900/30',
             'icon' => 'info',
         ],
     ];
