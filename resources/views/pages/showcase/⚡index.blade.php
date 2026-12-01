@@ -3,10 +3,11 @@
 use App\Models\User;
 use Livewire\Component;
 use App\Models\Project;
-use Illuminate\Support\Str;
 use App\Services\IdEncoder;
+use Illuminate\Support\Str;
 use Livewire\Attributes\Computed;
 use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Cache;
 
 new class extends Component {
@@ -79,19 +80,20 @@ new class extends Component {
     /**
      * Mengambil proyek berdasarkan batch.
      *
-     * Hasil query disimpan ke cache selama 10 menit.
+     * Data proyek disimpan dalam cache selama 10 menit.
+     * Status like dan jumlah like diambil secara dinamis
+     * agar tidak tercampur antar pengguna.
      */
     private function getCachedShowcasePage(int $page): array
     {
-        // Gunakan v2 agar cache lama yang berisi Eloquent Collection
-        // tidak digunakan kembali.
-        $versionKey = 'showcase:public:v2:version';
+        // v3: cache tidak lagi menyimpan status is_liked.
+        $versionKey = 'showcase:public:v3:version';
 
         $version = Cache::remember($versionKey, now()->addYear(), fn() => (string) Str::uuid());
 
-        $cacheKey = "showcase:public:v2:{$version}:page:{$page}";
+        $cacheKey = "showcase:public:v3:{$version}:page:{$page}";
 
-        // Cache hanya menyimpan array biasa, bukan objek Eloquent.
+        // Cache hanya menyimpan atribut proyek dan user.
         $cachedData = Cache::remember($cacheKey, now()->addMinutes(10), function () use ($page) {
             $projects = Project::query()
                 ->with(['user:id,name,avatar'])
@@ -121,10 +123,52 @@ new class extends Component {
             ];
         });
 
-        // Rekonstruksi array menjadi model Eloquent setelah membaca cache.
+        /*
+         * Ambil ID proyek dari cache.
+         */
+        $projectIds = collect($cachedData['projects'])->pluck('attributes.id')->filter()->values();
+
+        /*
+         * Ambil jumlah like dan status like terbaru.
+         *
+         * Query ini berada DI LUAR Cache::remember().
+         * Dengan demikian, status like tidak akan
+         * tercampur antar pengguna.
+         */
+        $dynamicData = collect();
+
+        if ($projectIds->isNotEmpty()) {
+            $dynamicData = Project::query()
+                ->whereIn('id', $projectIds)
+                ->where('visibility', 'public')
+                ->withExists([
+                    'likedByUsers as is_liked' => function ($query) {
+                        $query->where('users.id', auth()->id() ?? 0);
+                    },
+                ])
+                ->get(['id', 'likes'])
+                ->keyBy('id');
+        }
+
+        /*
+         * Rekonstruksi cache menjadi model Eloquent.
+         */
         $projects = collect($cachedData['projects'])
-            ->map(function (array $item) {
-                $project = new Project()->newFromBuilder($item['attributes']);
+            ->map(function (array $item) use ($dynamicData) {
+                $attributes = $item['attributes'];
+
+                $projectId = (int) $attributes['id'];
+
+                // Ambil data dinamis.
+                $dynamic = $dynamicData->get($projectId);
+
+                // Abaikan proyek yang sudah dihapus
+                // atau tidak lagi public.
+                if (!$dynamic) {
+                    return null;
+                }
+
+                $project = new Project()->newFromBuilder($attributes);
 
                 // Rekonstruksi relasi user.
                 if ($item['user']) {
@@ -134,6 +178,12 @@ new class extends Component {
                 } else {
                     $project->setRelation('user', null);
                 }
+
+                // Gunakan counter terbaru dari database.
+                $project->setAttribute('likes', $dynamic->likes);
+
+                // Status like khusus pengguna saat ini.
+                $project->setAttribute('is_liked', (bool) $dynamic->is_liked);
 
                 // Buat URL preview.
                 $encodedUserId = app(IdEncoder::class)->encode($project->user_id);
@@ -149,6 +199,7 @@ new class extends Component {
 
                 return $project;
             })
+            ->filter()
             ->values();
 
         return [
@@ -204,7 +255,7 @@ new class extends Component {
      */
     public function invalidateShowcaseCache(): void
     {
-        Cache::put('showcase:public:v2:version', (string) Str::uuid(), now()->addYear());
+        Cache::put('showcase:public:v3:version', (string) Str::uuid(), now()->addYear());
 
         $this->loadedPages = 1;
 
@@ -215,6 +266,59 @@ new class extends Component {
         $this->hasMoreProjects = $firstPage['has_more'];
 
         unset($this->showcaseProjects);
+    }
+
+    /**
+     * Menyukai atau membatalkan suka pada proyek.
+     */
+    public function toggleLike(int $projectId): void
+    {
+        abort_unless(auth()->check(), 401);
+
+        $userId = auth()->id();
+
+        DB::transaction(function () use ($projectId, $userId) {
+            // Pastikan proyek masih public dan kunci barisnya.
+            $project = Project::query()->whereKey($projectId)->where('visibility', 'public')->lockForUpdate()->firstOrFail();
+
+            $likeQuery = DB::table('project_likes')->where('project_id', $project->id)->where('user_id', $userId);
+
+            $existingLike = $likeQuery->exists();
+
+            if ($existingLike) {
+                // UNLIKE
+                $deleted = $likeQuery->delete();
+
+                if ($deleted > 0) {
+                    // Hindari counter menjadi negatif.
+                    Project::query()->whereKey($project->id)->where('likes', '>', 0)->decrement('likes');
+                }
+            } else {
+                // LIKE
+                DB::table('project_likes')->insert([
+                    'project_id' => $project->id,
+                    'user_id' => $userId,
+                    'created_at' => now(),
+                    'updated_at' => now(),
+                ]);
+
+                Project::query()->whereKey($project->id)->increment('likes');
+            }
+        });
+
+        // Bersihkan computed property agar status dan counter
+        // diambil kembali dari database pada render berikutnya.
+        unset($this->showcaseProjects);
+    }
+
+    /**
+     * Membuka modal comment.
+     */
+    public function openComments(int $projectId): void
+    {
+        $this->selectedProjectId = $projectId;
+
+        $this->dispatch('open-comments-modal');
     }
 };
 ?>
@@ -523,35 +627,90 @@ new class extends Component {
                                                 </p>
                                             @endif
 
+
                                             {{-- Project Metadata --}}
-                                            <div
-                                                class="flex flex-wrap items-center gap-x-4 gap-y-2 mt-3 text-xs text-body">
-                                                <span class="inline-flex items-center gap-1.5">
+                                            <div class="flex flex-wrap items-center gap-2 mt-4">
+
+                                                {{-- Grade --}}
+                                                <span
+                                                    class="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-body bg-neutral-secondary-soft rounded-lg">
+
                                                     <x-lucide-graduation-cap class="w-4 h-4" />
+
                                                     {{ $project->grade ?? 'Umum' }}
                                                 </span>
 
-                                                <span class="inline-flex items-center gap-1.5">
+                                                {{-- Created Date --}}
+                                                <span
+                                                    class="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-body bg-neutral-secondary-soft rounded-lg">
+
                                                     <x-lucide-calendar class="w-4 h-4" />
+
                                                     {{ $project->created_at->format('d M Y') }}
                                                 </span>
 
-                                                <span class="inline-flex items-center gap-1.5">
-                                                    <x-lucide-heart class="w-4 h-4" />
-                                                    {{ $project->likes ?? 0 }} Likes
-                                                </span>
+                                                {{-- Like Button --}}
+                                                @auth
+                                                    <button type="button" wire:click="toggleLike({{ $project->id }})"
+                                                        wire:key="like-project-{{ $project->id }}"
+                                                        wire:loading.attr="disabled"
+                                                        wire:target="toggleLike({{ $project->id }})"
+                                                        aria-pressed="{{ $project->is_liked ? 'true' : 'false' }}"
+                                                        aria-label="{{ $project->is_liked ? 'Batalkan suka' : 'Sukai proyek' }}"
+                                                        class="group inline-flex items-center gap-1.5 px-2.5 py-1.5
+                                                            text-xs font-semibold rounded-lg border transition-all duration-200
+                                                            disabled:opacity-50 disabled:cursor-wait
+                                                            {{ $project->is_liked
+                                                                ? 'text-rose-600 bg-rose-50 border-rose-200 dark:text-rose-400 dark:bg-rose-500/10 dark:border-rose-500/20'
+                                                                : 'text-body bg-transparent border-default hover:text-rose-600 hover:bg-rose-50 hover:border-rose-200 dark:hover:text-rose-400 dark:hover:bg-rose-500/10 dark:hover:border-rose-500/20' }}">
 
-                                                <span class="inline-flex items-center gap-1.5">
-                                                    <x-lucide-message-circle class="w-4 h-4" />
-                                                    {{ $project->comments ?? 0 }} Comments
-                                                </span>
+                                                        <x-lucide-heart
+                                                            class="w-4 h-4 transition-transform duration-200 group-hover:scale-110 {{ $project->is_liked ? 'fill-current' : '' }}" />
+
+                                                        <span>{{ number_format($project->likes) }}</span>
+
+                                                        <span>Likes</span>
+                                                    </button>
+                                                @else
+                                                    <a href="{{ route('login') }}"
+                                                        class="group inline-flex items-center gap-1.5 px-2.5 py-1.5
+                                                                text-xs font-semibold text-body rounded-lg border border-default
+                                                                hover:text-rose-600 hover:bg-rose-50 hover:border-rose-200
+                                                                dark:hover:text-rose-400 dark:hover:bg-rose-500/10 transition">
+
+                                                        <x-lucide-heart
+                                                            class="w-4 h-4 group-hover:scale-110 transition-transform" />
+
+                                                        <span>{{ number_format($project->likes) }}</span>
+                                                        <span>Likes</span>
+                                                    </a>
+                                                @endauth
+
+                                                {{-- Comment Button --}}
+                                                <button type="button"
+                                                    @auth wire:click="openComments({{ $project->id }})"
+                                                    @else onclick="window.location.href='{{ route('login') }}'" @endauth
+                                                    class="group inline-flex items-center gap-1.5 px-2.5 py-1.5
+                                                                    text-xs font-semibold text-body rounded-lg border border-default
+                                                                    hover:text-brand hover:bg-brand/5 hover:border-brand/30
+                                                                    transition-all duration-200">
+
+                                                    <x-lucide-message-circle
+                                                        class="w-4 h-4 transition-transform duration-200 group-hover:scale-110" />
+
+                                                    <span>{{ number_format($project->comments) }}</span>
+                                                    <span>Comments</span>
+                                                </button>
+
                                             </div>
+
                                         </div>
                                     </div>
 
                                     {{-- Actions --}}
                                     <div class="flex items-center justify-between lg:justify-end gap-3 shrink-0">
-                                        <a href="{{ $project->preview_url }}" target="_blank" rel="noopener noreferrer"
+                                        <a href="{{ $project->preview_url }}" target="_blank"
+                                            rel="noopener noreferrer"
                                             class="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-white bg-brand rounded-lg hover:bg-brand-dark focus:ring-4 focus:ring-brand/30 transition">
                                             <x-lucide-external-link class="w-4 h-4" />
                                             Buka Proyek
