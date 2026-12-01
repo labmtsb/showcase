@@ -38,7 +38,6 @@ Route::get('/share/{token}/{user}/{project}/{path?}', [ProjectPreviewController:
     ])->name('project.share');
 
 Route::get('/{user}/{project}/{path?}', [ProjectPreviewController::class, 'show'])
-    ->middleware(['admin'])
     ->where([
         'user' => '[A-Za-z0-9_-]+',
         'project' => '[a-zA-Z0-9_-]+',

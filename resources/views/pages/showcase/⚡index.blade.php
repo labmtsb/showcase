@@ -1,17 +1,20 @@
 <?php
 
-use App\Models\Project;
-use App\Services\IdEncoder;
-use Illuminate\Support\Collection;
-use Livewire\Attributes\Computed;
+use App\Models\User;
 use Livewire\Component;
+use App\Models\Project;
+use Illuminate\Support\Str;
+use App\Services\IdEncoder;
+use Livewire\Attributes\Computed;
+use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\Cache;
 
 new class extends Component {
-    public string $title = 'Showcase';
+    public string $title = 'Users';
 
-    public array $breadcrumb = [['name' => 'Showcase', 'url' => '#']];
+    public array $breadcrumb = [['name' => 'Users', 'url' => '#']];
 
-    public function rendering($view): void
+    public function rendering($view)
     {
         $view->layoutData([
             'title' => $this->title,
@@ -19,17 +22,120 @@ new class extends Component {
         ]);
     }
 
+    /**
+     * Jumlah batch yang sudah dimuat.
+     */
+    public int $loadedPages = 1;
+
+    /**
+     * Jumlah total proyek yang sudah dimuat ke slider.
+     */
+    public int $loadedCount = 0;
+
+    /**
+     * Penanda apakah masih ada proyek berikutnya.
+     */
+    public bool $hasMoreProjects = true;
+
+    /**
+     * Penanda proses loading.
+     */
+    public bool $isLoadingMore = false;
+
+    /**
+     * Jumlah proyek dalam setiap batch.
+     */
+    private int $perPage = 8;
+
+    /**
+     * Inisialisasi halaman Showcase.
+     */
+    public function mount(): void
+    {
+        $firstPage = $this->getCachedShowcasePage(1);
+
+        $this->loadedCount = $firstPage['projects']->count();
+
+        $this->hasMoreProjects = $firstPage['has_more'];
+    }
+
+    /**
+     * Mengambil seluruh proyek yang sudah dimuat.
+     */
     #[Computed]
     public function showcaseProjects(): Collection
     {
-        return Project::query()
-            ->with(['user:id,name,avatar'])
-            ->where('visibility', 'public')
-            ->latest()
-            ->limit(20)
-            ->get()
-            ->map(function (Project $project) {
-                // Gunakan encoder yang sama dengan route preview.
+        $projects = collect();
+
+        for ($page = 1; $page <= $this->loadedPages; $page++) {
+            $data = $this->getCachedShowcasePage($page);
+
+            $projects = $projects->concat($data['projects']);
+        }
+
+        return $projects->values();
+    }
+
+    /**
+     * Mengambil proyek berdasarkan batch.
+     *
+     * Hasil query disimpan ke cache selama 10 menit.
+     */
+    private function getCachedShowcasePage(int $page): array
+    {
+        // Gunakan v2 agar cache lama yang berisi Eloquent Collection
+        // tidak digunakan kembali.
+        $versionKey = 'showcase:public:v2:version';
+
+        $version = Cache::remember($versionKey, now()->addYear(), fn() => (string) Str::uuid());
+
+        $cacheKey = "showcase:public:v2:{$version}:page:{$page}";
+
+        // Cache hanya menyimpan array biasa, bukan objek Eloquent.
+        $cachedData = Cache::remember($cacheKey, now()->addMinutes(10), function () use ($page) {
+            $projects = Project::query()
+                ->with(['user:id,name,avatar'])
+                ->where('visibility', 'public')
+                ->orderByDesc('created_at')
+                ->orderByDesc('id')
+                ->offset(($page - 1) * $this->perPage)
+                ->limit($this->perPage + 1)
+                ->get();
+
+            $hasMore = $projects->count() > $this->perPage;
+
+            $projects = $projects
+                ->take($this->perPage)
+                ->map(function (Project $project) {
+                    return [
+                        'attributes' => $project->getAttributes(),
+                        'user' => $project->user?->getAttributes(),
+                    ];
+                })
+                ->values()
+                ->all();
+
+            return [
+                'projects' => $projects,
+                'has_more' => $hasMore,
+            ];
+        });
+
+        // Rekonstruksi array menjadi model Eloquent setelah membaca cache.
+        $projects = collect($cachedData['projects'])
+            ->map(function (array $item) {
+                $project = new Project()->newFromBuilder($item['attributes']);
+
+                // Rekonstruksi relasi user.
+                if ($item['user']) {
+                    $user = new User()->newFromBuilder($item['user']);
+
+                    $project->setRelation('user', $user);
+                } else {
+                    $project->setRelation('user', null);
+                }
+
+                // Buat URL preview.
                 $encodedUserId = app(IdEncoder::class)->encode($project->user_id);
 
                 $project->setAttribute(
@@ -37,19 +143,95 @@ new class extends Component {
                     route('project.preview', [
                         'user' => $encodedUserId,
                         'project' => $project->slug,
+                        'path' => $project->entry_point,
                     ]),
                 );
 
                 return $project;
-            });
+            })
+            ->values();
+
+        return [
+            'projects' => $projects,
+            'has_more' => $cachedData['has_more'],
+        ];
+    }
+
+    /**
+     * Memuat batch proyek berikutnya.
+     */
+    public function loadMoreProjects(): void
+    {
+        if ($this->isLoadingMore || !$this->hasMoreProjects) {
+            return;
+        }
+
+        $this->isLoadingMore = true;
+
+        try {
+            $nextPage = $this->loadedPages + 1;
+
+            $data = $this->getCachedShowcasePage($nextPage);
+
+            // Tidak ada data lagi.
+            if ($data['projects']->isEmpty()) {
+                $this->hasMoreProjects = false;
+
+                return;
+            }
+
+            // Tambahkan jumlah batch yang sudah dimuat.
+            $this->loadedPages = $nextPage;
+
+            // Bersihkan hasil computed property sebelumnya.
+            unset($this->showcaseProjects);
+
+            // Perbarui jumlah proyek yang tersedia.
+            $this->loadedCount = $this->showcaseProjects->count();
+
+            // Perbarui status ketersediaan proyek berikutnya.
+            $this->hasMoreProjects = $data['has_more'];
+        } finally {
+            $this->isLoadingMore = false;
+        }
+    }
+
+    /**
+     * Menginvalidasi cache Showcase.
+     *
+     * Panggil setelah proyek dibuat, diperbarui,
+     * dihapus, atau visibilitasnya berubah.
+     */
+    public function invalidateShowcaseCache(): void
+    {
+        Cache::put('showcase:public:v2:version', (string) Str::uuid(), now()->addYear());
+
+        $this->loadedPages = 1;
+
+        $firstPage = $this->getCachedShowcasePage(1);
+
+        $this->loadedCount = $firstPage['projects']->count();
+
+        $this->hasMoreProjects = $firstPage['has_more'];
+
+        unset($this->showcaseProjects);
     }
 };
 ?>
 
+
+
 <div x-data="{
     activeIndex: 0,
-    infoExpanded: true,
-    total: {{ $this->showcaseProjects->count() }},
+    loadingMore: false,
+
+    get total() {
+        return this.$wire.loadedCount;
+    },
+
+    get hasMore() {
+        return this.$wire.hasMoreProjects;
+    },
 
     previous() {
         if (this.activeIndex <= 0) return;
@@ -74,6 +256,28 @@ new class extends Component {
             left: index * this.$refs.track.clientWidth,
             behavior: 'smooth'
         });
+    },
+
+    async onScroll() {
+        this.activeIndex = Math.round(
+            this.$refs.track.scrollLeft /
+            this.$refs.track.clientWidth
+        );
+
+        // Mulai mengambil data ketika tersisa 3 slide.
+        if (
+            this.total - this.activeIndex <= 3 &&
+            this.hasMore &&
+            !this.loadingMore
+        ) {
+            this.loadingMore = true;
+
+            try {
+                await this.$wire.loadMoreProjects();
+            } finally {
+                this.loadingMore = false;
+            }
+        }
     }
 }" class="relative min-h-screen overflow-hidden bg-gray-950 text-white rounded-lg shadow-lg">
 
@@ -149,17 +353,15 @@ new class extends Component {
             </div>
         @else
             {{-- Project Slider --}}
-            <div x-ref="track" id="showcase-track"
-                x-on:scroll.debounce.100ms="
-                activeIndex = Math.round(
-                    $el.scrollLeft / $el.clientWidth
-                )
-            "
-                class="showcase-track flex-1 min-h-0 flex overflow-x-auto overflow-y-hidden snap-x snap-mandatory scroll-smooth bg-neutral-primary-soft">
+            <div x-ref="track" x-on:scroll.debounce.150ms="onScroll()"
+                class="showcase-track absolute inset-0 flex
+           overflow-x-auto overflow-y-hidden
+           snap-x snap-mandatory scroll-smooth">
 
-                @foreach ($projects as $index => $project)
+                @foreach ($this->showcaseProjects as $index => $project)
                     <section wire:key="showcase-project-{{ $project->id }}"
-                        class="relative flex flex-col shrink-0 w-full h-full snap-start snap-always">
+                        class="flex flex-col shrink-0 w-full h-full
+                   snap-start snap-always">
 
                         {{-- Preview Area --}}
                         <div

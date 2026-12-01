@@ -33,15 +33,14 @@ class ProjectPreviewController extends Controller
 
         $authenticatedUser = $request->user();
 
-        $isOwner = $authenticatedUser &&
-            (string) $authenticatedUser->id === (string) $owner->id;
+        $isOwner = $authenticatedUser && (string) $authenticatedUser->id === (string) $owner->id;
 
         $hasShareToken = $project->share_token_hash
-            && $request->filled('key')
-            && hash_equals(
-                $project->share_token_hash,
-                hash('sha256', $request->query('key'))
-            );
+        && $request->filled('key')
+        && hash_equals(
+            $project->share_token_hash,
+            hash('sha256', $request->query('key'))
+        );
 
         $canAccess = match ($project->visibility) {
             'public' => true,
@@ -58,12 +57,12 @@ class ProjectPreviewController extends Controller
 
         abort_if(
             str_contains($decodedPath, "\0") ||
-                str_contains($decodedPath, '\\') ||
-                str_starts_with($decodedPath, '/') ||
-                collect(explode('/', $decodedPath))
-                    ->contains(
-                        fn ($segment) => $segment === '..' || $segment === '.'
-                    ),
+            str_contains($decodedPath, '\\') ||
+            str_starts_with($decodedPath, '/') ||
+            collect(explode('/', $decodedPath))
+                ->contains(
+                    fn ($segment) => $segment === '..' || $segment === '.'
+                ),
             404
         );
 
