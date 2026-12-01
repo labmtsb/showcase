@@ -47,7 +47,7 @@ new class extends Component {
         abort_if(!$this->projectId, 404);
 
         return ProjectComment::query()
-            ->with(['user:id,name,avatar'])
+            ->with(['user:id,name,avatar,role'])
             ->where('project_id', $this->projectId)
             ->latest()
             ->paginate(8, ['*'], 'commentsPage');
@@ -225,6 +225,31 @@ new class extends Component {
                                         {{ $comment->user->name }}
                                     </h4>
 
+                                    @if ($comment->user->role == 'admin')
+                                        <span
+                                            class="relative inline-flex items-center overflow-hidden rounded-full
+                                                text-xs font-medium px-2 py-1
+                                                text-green-800
+                                                bg-gradient-to-r from-green-200 via-green-100 to-green-200
+                                                bg-[length:200%_100%]
+                                                animate-[gradient_3s_linear_infinite]
+                                                shadow-[0_0_12px_rgba(34,197,94,0.45)  
+                                                bg-gradient-to-r from-emerald-200 via-emerald-100 to-emerald-200
+                                                bg-[length:200%_100%]
+                                                animate-[gradient_4s_linear_infinite]
+                                                shadow-[0_0_15px_rgba(16,185,129,.35)]
+                                                hover:shadow-[0_0_25px_rgba(16,185,129,.60)]
+                                                transition-all duration-300
+                                                
+                                                ">
+                                            <span
+                                                class="absolute inset-0 -translate-x-full bg-gradient-to-r from-transparent via-white/50 to-transparent animate-[shiny_2.5s_infinite]"></span>
+                                            <span class="relative z-10">
+                                                admin
+                                            </span>
+                                        </span>
+                                    @endif
+
                                     <span class="text-xs text-gray-400 dark:text-gray-500"
                                         title="{{ $comment->created_at->format('d M Y H:i') }}">
                                         {{ $comment->created_at->diffForHumans() }}
@@ -399,4 +424,51 @@ new class extends Component {
         </div>
 
     @endif
+
+    <style>
+        @keyframes gradient {
+
+            0%,
+            100% {
+                background-position: 0% 50%;
+            }
+
+            50% {
+                background-position: 100% 50%;
+            }
+        }
+
+        @keyframes shiny {
+            from {
+                transform: translateX(-150%);
+            }
+
+            to {
+                transform: translateX(250%);
+            }
+        }
+
+        .badge-success {
+            position: relative;
+            overflow: hidden;
+            background: linear-gradient(90deg,
+                    #bbf7d0,
+                    #dcfce7,
+                    #bbf7d0);
+            background-size: 200% 100%;
+            animation: gradient 3s linear infinite;
+            box-shadow: 0 0 12px rgba(34, 197, 94, 0.4);
+        }
+
+        .badge-success::before {
+            content: '';
+            position: absolute;
+            inset: 0;
+            background: linear-gradient(120deg,
+                    transparent,
+                    rgba(255, 255, 255, 0.7),
+                    transparent);
+            animation: shiny 2.5s infinite;
+        }
+    </style>
 </div>
