@@ -229,12 +229,12 @@ new class extends Component {
 
         @island(name: 'informaion', lazy: true)
             @placeholder
-                <dl class="max-w-lg divide-y divide-default animate-pulse">
+                <dl class="max-w-md divide-y divide-default animate-pulse">
 
                     <!-- Name of project -->
                     <div class="flex flex-col pb-3">
-                        <div class="h-3 w-28 mb-2 rounded bg-neutral-secondary-medium"></div>
-                        <div class="h-5 w-48 rounded bg-neutral-secondary-medium"></div>
+                        <div class="h-3 w-25 mb-2 rounded bg-neutral-secondary-medium"></div>
+                        <div class="h-5 w-45 rounded bg-neutral-secondary-medium"></div>
                     </div>
 
                     <!-- Slug -->
@@ -270,7 +270,7 @@ new class extends Component {
                 </dl>
             @endplaceholder
 
-            <dl class="max-w-lg text-heading divide-y divide-default mb-6">
+            <dl class="max-w-md text-heading divide-y divide-default mb-6">
                 <div class="flex flex-col pb-3">
                     <dt class="mb-1 text-body text-sm">Name of project</dt>
                     <dd class="text-md font-medium">{{ $project->project_name }}</dd>

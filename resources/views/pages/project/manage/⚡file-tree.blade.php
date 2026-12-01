@@ -4,6 +4,7 @@ use Livewire\Component;
 use Illuminate\Support\Str;
 use Livewire\WithFileUploads;
 use Livewire\Attributes\Locked;
+use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Validation\ValidationException;
 
@@ -36,6 +37,8 @@ new class extends Component {
     public array $expanded = [];
 
     public array $uploads = [];
+
+    public array $uploadPaths = [];
 
     public string $newItemType = 'file';
 
@@ -362,36 +365,40 @@ new class extends Component {
 
     public function uploadFiles(): void
     {
-        // Validasi file yang diunggah.
+        $this->uploads = array_values($this->uploads);
+        $this->uploadPaths = array_values($this->uploadPaths);
+
+        if (empty($this->uploads)) {
+            $this->dispatch('toast', variant: 'error', title: 'Upload Failed!', message: 'Select or drop at least one file.');
+
+            return;
+        }
+
         try {
-            $this->validate(
-                [
-                    'uploads' => ['required', 'array', 'min:1'],
-                    'uploads.*' => ['required', 'file', 'max:20480'],
-                ],
-                [
-                    'uploads.required' => 'Select at least one file.',
-                    'uploads.array' => 'The upload format is not valid.',
-                    'uploads.min' => 'Select at least one file.',
-                    'uploads.*.required' => 'The file you uploaded isn’t valid.',
-                    'uploads.*.file' => 'The file you uploaded isn’t valid.',
-                    'uploads.*.max' => 'The maximum size for each file is 20 MB.',
-                ],
-            );
+            $this->validate([
+                'uploads' => ['required', 'array', 'min:1'],
+                'uploads.*' => ['required', 'file', 'max:20480'],
+                'uploadPaths' => ['required', 'array', 'min:1'],
+                'uploadPaths.*' => ['required', 'string', 'max:2048'],
+            ]);
         } catch (ValidationException $e) {
-            $message = collect($e->errors())->flatten()->first() ?? 'The file you uploaded isn’t valid.';
+            $message = collect($e->errors())->flatten()->first() ?? 'The uploaded files are not valid.';
 
             $this->dispatch('toast', variant: 'error', title: 'Upload Failed!', message: $message);
 
             return;
         }
 
-        $disk = Storage::disk('local');
+        if (count($this->uploads) !== count($this->uploadPaths)) {
+            $this->dispatch('toast', variant: 'error', title: 'Upload Failed!', message: 'The uploaded file information is incomplete.');
 
-        // Validasi keamanan direktori tujuan.
+            return;
+        }
+
         abort_unless($this->isInsideRoot($this->currentDirectory), 403);
 
-        // Pastikan direktori tujuan tersedia.
+        $disk = Storage::disk('local');
+
         if (!$disk->directoryExists($this->currentDirectory)) {
             $this->dispatch('toast', variant: 'error', title: 'Directory Not Found!', message: 'The upload destination directory was not found.');
 
@@ -401,35 +408,55 @@ new class extends Component {
         $uploadedCount = 0;
 
         try {
-            foreach ($this->uploads as $file) {
-                // Ambil nama asli file.
-                $originalName = basename($file->getClientOriginalName());
+            foreach ($this->uploads as $index => $file) {
+                // Ambil relative path dari browser.
+                $relativePath = $this->uploadPaths[$index];
 
-                // Sanitasi nama file.
-                $safeName = preg_replace('/[^A-Za-z0-9._-]/', '_', $originalName);
+                // Validasi dan sanitasi setiap bagian path.
+                $segments = $this->normalizeUploadPath($relativePath);
 
-                $safeName = $safeName ?: Str::uuid()->toString();
+                // Ambil nama file dan direktori relatif.
+                $filename = array_pop($segments);
 
-                $filename = $safeName;
+                $relativeDirectory = implode('/', $segments);
+
+                // Tentukan direktori tujuan.
+                $targetDirectory = $this->currentDirectory;
+
+                if ($relativeDirectory !== '') {
+                    $targetDirectory .= '/' . $relativeDirectory;
+                }
+
+                // Pastikan direktori berada dalam root project.
+                abort_unless($this->isInsideRoot($targetDirectory), 403);
+
+                // Buat direktori jika belum tersedia.
+                if (!$disk->directoryExists($targetDirectory)) {
+                    $disk->makeDirectory($targetDirectory);
+                }
+
+                // Hindari menimpa file yang sudah ada.
+                $safeName = $filename;
+
+                $extension = pathinfo($safeName, PATHINFO_EXTENSION);
+
+                $name = pathinfo($safeName, PATHINFO_FILENAME);
+
                 $counter = 1;
 
-                // Hindari nama file yang sudah digunakan.
-                while ($disk->exists($this->currentDirectory . '/' . $filename)) {
-                    $extension = pathinfo($safeName, PATHINFO_EXTENSION);
-                    $name = pathinfo($safeName, PATHINFO_FILENAME);
-
-                    $filename = $name . '-' . $counter++;
+                while ($disk->exists($targetDirectory . '/' . $safeName) || $disk->directoryExists($targetDirectory . '/' . $safeName)) {
+                    $safeName = $name . '-' . $counter++;
 
                     if ($extension !== '') {
-                        $filename .= '.' . $extension;
+                        $safeName .= '.' . $extension;
                     }
                 }
 
                 // Simpan file.
-                $storedPath = $file->storeAs($this->currentDirectory, $filename, 'local');
+                $storedPath = $file->storeAs($targetDirectory, $safeName, 'local');
 
                 if ($storedPath === false) {
-                    throw new \RuntimeException('Gagal menyimpan file: ' . $filename);
+                    throw new \RuntimeException('Failed to store file: ' . $safeName);
                 }
 
                 $uploadedCount++;
@@ -437,19 +464,45 @@ new class extends Component {
         } catch (\Throwable $e) {
             report($e);
 
-            $this->dispatch('toast', variant: 'error', title: 'Upload Failed!', message: $uploadedCount > 0 ? "Some of the files were successfully uploaded ({$uploadedCount}), but there was an error uploading the other file." : 'An error occurred while uploading the file. Please try again.');
+            $this->dispatch('toast', variant: 'error', title: 'Upload Failed!', message: $uploadedCount > 0 ? "Some files were uploaded successfully ({$uploadedCount}), but the remaining files could not be uploaded." : 'An error occurred while uploading files.');
 
             return;
         }
 
-        // Reset input upload.
-        $this->reset('uploads');
+        $this->reset(['uploads', 'uploadPaths']);
 
-        // Notifikasi berhasil.
         $this->dispatch('toast', variant: 'success', title: 'Success!', message: "{$uploadedCount} file(s) successfully uploaded.");
 
-        // Refresh daftar file.
         $this->dispatch('upload-completed');
+    }
+
+    private function normalizeUploadPath(string $path): array
+    {
+        if ($path === '' || str_contains($path, '\\') || str_contains($path, "\0") || str_starts_with($path, '/') || preg_match('/^[A-Za-z]:/', $path)) {
+            throw new \RuntimeException('Invalid upload path.');
+        }
+
+        $segments = explode('/', $path);
+
+        $safeSegments = [];
+
+        foreach ($segments as $segment) {
+            if ($segment === '' || $segment === '.' || $segment === '..') {
+                throw new \RuntimeException('Invalid directory structure.');
+            }
+
+            $safeName = preg_replace('/[^A-Za-z0-9._-]/', '_', $segment);
+
+            $safeName = trim($safeName ?? '', ' .');
+
+            if ($safeName === '') {
+                $safeName = Str::uuid()->toString();
+            }
+
+            $safeSegments[] = $safeName;
+        }
+
+        return $safeSegments;
     }
 
     public function startTransfer(string $path, string $operation): void
@@ -609,7 +662,7 @@ new class extends Component {
             }
         }
 
-        // Folder tidak boleh disalin atau dipindahkan ke dirinya sendiri
+        // Folder tidak boleh dipindahkan atau disalin ke dirinya sendiri
         // maupun ke salah satu subfolder di dalamnya.
         if ($this->transferSourceType === 'folder') {
             if ($destination === $source || str_starts_with($destination, $source . '/')) {
@@ -637,34 +690,27 @@ new class extends Component {
                 $success = $operation === 'copy' ? $disk->copy($source, $target) : $disk->move($source, $target);
 
                 if (!$success) {
-                    throw new \RuntimeException('Gagal memproses file.');
+                    throw new \RuntimeException('Failed to process file.');
                 }
             } else {
-                // Salin seluruh isi folder beserta subfolder.
-                $success = $disk->copyDirectory($source, $target);
-
-                if (!$success) {
-                    throw new \RuntimeException('Gagal menyalin folder.');
+                // Transfer folder.
+                if ($operation === 'copy') {
+                    // Copy folder beserta seluruh isi dan subfolder.
+                    $success = File::copyDirectory($disk->path($source), $disk->path($target));
+                } else {
+                    // Move folder secara langsung menggunakan rename.
+                    // Kedua path berada pada disk local yang sama.
+                    $success = rename($disk->path($source), $disk->path($target));
                 }
 
-                if ($operation === 'move') {
-                    // Hapus folder sumber setelah berhasil disalin.
-                    if (!$disk->deleteDirectory($source)) {
-                        // Rollback: hapus hasil salinan jika penghapusan sumber gagal.
-                        $rollbackSuccess = $disk->deleteDirectory($target);
-
-                        if (!$rollbackSuccess) {
-                            report(new \RuntimeException('Rollback gagal setelah pemindahan folder tidak berhasil.'));
-                        }
-
-                        throw new \RuntimeException('Gagal memindahkan folder.');
-                    }
+                if (!$success) {
+                    throw new \RuntimeException($operation === 'copy' ? 'Failed to copy folder.' : 'Failed to move folder.');
                 }
             }
         } catch (\Throwable $e) {
             report($e);
 
-            $this->dispatch('toast', variant: 'error', title: 'Transfer Failed!', message: 'An error occurred while ' . ($operation === 'copy' ? 'copy' : 'move') . ' file or folder. Please try again.');
+            $this->dispatch('toast', variant: 'error', title: 'Transfer Failed!', message: 'An error occurred while ' . ($operation === 'copy' ? 'copying' : 'moving') . ' the file or folder. Please try again.');
 
             return;
         }
@@ -861,19 +907,25 @@ new class extends Component {
 
     public function extractArchive(string $path): void
     {
-        // Normalisasi path.
+        // =========================================
+        // TAHAP 1: VALIDASI PATH ARSIP
+        // =========================================
+
         $path = str_replace('\\', '/', $path);
 
-        // Validasi path traversal.
+        // Tolak path traversal.
         abort_if(in_array('..', explode('/', $path), true) || in_array('.', explode('/', $path), true), 403);
 
         $path = trim($path, '/');
 
-        // Pastikan arsip berada di dalam project.
+        // Pastikan arsip berada di dalam root project.
         abort_unless($this->isInsideRoot($path), 403);
 
         // Root project tidak boleh diproses sebagai arsip.
         abort_if($path === $this->rootPath, 403);
+
+        // Validasi direktori aktif.
+        abort_unless($this->isInsideRoot($this->currentDirectory), 403);
 
         $disk = Storage::disk('local');
 
@@ -884,7 +936,7 @@ new class extends Component {
             return;
         }
 
-        // Hanya mendukung ZIP.
+        // Hanya mendukung format ZIP.
         if (strtolower(pathinfo($path, PATHINFO_EXTENSION)) !== 'zip') {
             $this->dispatch('toast', variant: 'error', title: 'Unsupported Format!', message: 'Archive format not supported. Use a ZIP file.');
 
@@ -898,11 +950,21 @@ new class extends Component {
             return;
         }
 
+        // Pastikan direktori tujuan tersedia.
+        if (!$disk->directoryExists($this->currentDirectory)) {
+            $this->dispatch('toast', variant: 'error', title: 'Destination Not Found!', message: 'The extraction destination directory was not found.');
+
+            return;
+        }
+
+        // =========================================
+        // TAHAP 2: BUKA ARSIP ZIP
+        // =========================================
+
         $archivePath = $disk->path($path);
 
         $zip = new \ZipArchive();
 
-        // Buka arsip ZIP.
         $opened = $zip->open($archivePath);
 
         if ($opened !== true) {
@@ -911,33 +973,35 @@ new class extends Component {
             return;
         }
 
-        $targetDirectory = dirname($path) . '/' . pathinfo($path, PATHINFO_FILENAME);
+        // Direktori tujuan adalah direktori yang sedang aktif.
+        $targetDirectory = $this->currentDirectory;
 
-        // Pastikan folder hasil ekstraksi belum tersedia.
-        if ($disk->exists($targetDirectory) || $disk->directoryExists($targetDirectory)) {
-            $zip->close();
+        // =========================================
+        // TAHAP 3: BATAS KEAMANAN EKSTRAKSI
+        // =========================================
 
-            $this->dispatch('toast', variant: 'error', title: 'Folder Already Exists!', message: 'The extraction destination folder is already available.');
-
-            return;
-        }
-
-        // Batas keamanan ekstraksi.
         $maxEntries = 1000;
         $maxUncompressedSize = 100 * 1024 * 1024; // 100 MB
 
         $entries = [];
         $totalSize = 0;
-        $targetCreated = false;
+
+        // Catatan item yang dibuat untuk kebutuhan rollback.
+        $createdFiles = [];
+        $createdDirectories = [];
 
         try {
             // =========================================
-            // TAHAP 1: VALIDASI ISI ARSIP
+            // TAHAP 4: VALIDASI JUMLAH FILE
             // =========================================
 
             if ($zip->numFiles > $maxEntries) {
                 throw new \RuntimeException('Arsip mengandung terlalu banyak file.');
             }
+
+            // =========================================
+            // TAHAP 5: VALIDASI ISI ARSIP
+            // =========================================
 
             for ($i = 0; $i < $zip->numFiles; $i++) {
                 $stat = $zip->statIndex($i);
@@ -959,13 +1023,17 @@ new class extends Component {
 
                 $segments = explode('/', $relativePath);
 
+                // Tolak struktur direktori yang tidak aman.
                 foreach ($segments as $segment) {
                     if ($segment === '' || $segment === '.' || $segment === '..') {
                         throw new \RuntimeException('Arsip mengandung struktur direktori yang tidak aman.');
                     }
                 }
 
-                // Tolak symbolic link.
+                // =========================================
+                // TOLAK SYMBOLIC LINK
+                // =========================================
+
                 $opsys = 0;
                 $attributes = 0;
 
@@ -979,7 +1047,10 @@ new class extends Component {
                     }
                 }
 
-                // Periksa ukuran file.
+                // =========================================
+                // VALIDASI UKURAN FILE
+                // =========================================
+
                 $size = (int) ($stat['size'] ?? 0);
 
                 if ($size < 0) {
@@ -1000,10 +1071,11 @@ new class extends Component {
             }
 
             // =========================================
-            // TAHAP 1.1: VALIDASI NAMA DUPLIKAT
+            // TAHAP 6: VALIDASI NAMA DUPLIKAT
             // =========================================
 
             $entryNames = [];
+            $entryTypes = [];
 
             foreach ($entries as $entry) {
                 $key = strtolower($entry['path']);
@@ -1013,46 +1085,132 @@ new class extends Component {
                 }
 
                 $entryNames[$key] = true;
+
+                $entryTypes[$entry['path']] = $entry['directory'] ? 'directory' : 'file';
             }
 
             // =========================================
-            // TAHAP 2: EKSTRAKSI
+            // TAHAP 7: VALIDASI KONFLIK DENGAN FILE EXISTING
             // =========================================
-
-            // Buat direktori tujuan.
-            if (!$disk->makeDirectory($targetDirectory)) {
-                throw new \RuntimeException('Gagal membuat direktori tujuan ekstraksi.');
-            }
-
-            $targetCreated = true;
 
             foreach ($entries as $entry) {
                 $destination = $targetDirectory . '/' . $entry['path'];
 
-                // Buat direktori.
                 if ($entry['directory']) {
-                    if (!$disk->makeDirectory($destination)) {
+                    // Folder boleh menggunakan folder yang sudah tersedia.
+                    // Namun, tidak boleh bertabrakan dengan file.
+                    if ($disk->exists($destination) && !$disk->directoryExists($destination)) {
+                        throw new \RuntimeException('Nama folder bertabrakan dengan file yang sudah tersedia: ' . $entry['path']);
+                    }
+                } else {
+                    // File tidak boleh menimpa file atau folder yang sudah ada.
+                    if ($disk->exists($destination) || $disk->directoryExists($destination)) {
+                        throw new \RuntimeException('File atau folder dengan nama yang sama sudah tersedia: ' . $entry['path']);
+                    }
+                }
+
+                // =========================================
+                // VALIDASI DIREKTORI INDUK
+                // =========================================
+
+                $segments = explode('/', $entry['path']);
+
+                $parentPath = '';
+
+                foreach (array_slice($segments, 0, -1) as $segment) {
+                    $parentPath = $parentPath === '' ? $segment : $parentPath . '/' . $segment;
+
+                    // File tidak boleh menjadi direktori induk.
+                    if (($entryTypes[$parentPath] ?? null) === 'file') {
+                        throw new \RuntimeException('Struktur arsip tidak valid: file digunakan sebagai direktori induk.');
+                    }
+
+                    $parentDestination = $targetDirectory . '/' . $parentPath;
+
+                    // Direktori induk tidak boleh bertabrakan dengan file.
+                    if ($disk->exists($parentDestination) && !$disk->directoryExists($parentDestination)) {
+                        throw new \RuntimeException('Direktori induk bertabrakan dengan file yang sudah tersedia.');
+                    }
+                }
+            }
+
+            // =========================================
+            // TAHAP 8: FUNGSI MEMBUAT DIREKTORI
+            // =========================================
+
+            $ensureDirectory = function (string $relativePath) use ($disk, $targetDirectory, &$createdDirectories): void {
+                $currentPath = $targetDirectory;
+
+                $segments = explode('/', $relativePath);
+
+                foreach ($segments as $segment) {
+                    $currentPath .= '/' . $segment;
+
+                    if ($disk->directoryExists($currentPath)) {
+                        continue;
+                    }
+
+                    // Pastikan tidak ada file dengan nama yang sama.
+                    if ($disk->exists($currentPath)) {
+                        throw new \RuntimeException('Direktori bertabrakan dengan file yang sudah tersedia.');
+                    }
+
+                    if (!$disk->makeDirectory($currentPath)) {
                         throw new \RuntimeException('Gagal membuat direktori hasil ekstraksi.');
                     }
+
+                    // Catat direktori yang dibuat.
+                    $createdDirectories[] = $currentPath;
+                }
+            };
+
+            // =========================================
+            // TAHAP 9: PROSES EKSTRAKSI
+            // =========================================
+
+            foreach ($entries as $entry) {
+                $destination = $targetDirectory . '/' . $entry['path'];
+
+                // =========================================
+                // EKSTRAK DIREKTORI
+                // =========================================
+
+                if ($entry['directory']) {
+                    $ensureDirectory($entry['path']);
 
                     continue;
                 }
 
-                // Pastikan parent directory tersedia.
-                $parentDirectory = dirname($destination);
+                // =========================================
+                // PASTIKAN DIREKTORI INDUK TERSEDIA
+                // =========================================
 
-                if (!$disk->directoryExists($parentDirectory)) {
-                    if (!$disk->makeDirectory($parentDirectory)) {
-                        throw new \RuntimeException('Gagal membuat subdirektori hasil ekstraksi.');
-                    }
+                $parentPath = dirname($entry['path']);
+
+                if ($parentPath !== '.') {
+                    $ensureDirectory($parentPath);
                 }
 
-                // Baca file dari arsip.
+                // Pemeriksaan ulang sebelum menulis file.
+                // Mencegah file lama tertimpa jika terjadi perubahan
+                // setelah tahap validasi.
+                if ($disk->exists($destination) || $disk->directoryExists($destination)) {
+                    throw new \RuntimeException('File atau folder dengan nama yang sama sudah tersedia: ' . $entry['path']);
+                }
+
+                // =========================================
+                // BACA FILE DARI ARSIP
+                // =========================================
+
                 $stream = $zip->getStream($entry['name']);
 
                 if ($stream === false) {
                     throw new \RuntimeException('Gagal membaca file di dalam arsip.');
                 }
+
+                // Catat sebelum menulis agar file parsial juga
+                // dapat dihapus ketika proses ekstraksi gagal.
+                $createdFiles[] = $destination;
 
                 try {
                     $success = $disk->writeStream($destination, $stream);
@@ -1065,33 +1223,52 @@ new class extends Component {
                 }
             }
 
-            $zip->close();
+            // =========================================
+            // TAHAP 10: TUTUP ARSIP
+            // =========================================
+
+            if (!$zip->close()) {
+                throw new \RuntimeException('Gagal menyelesaikan proses pembacaan arsip ZIP.');
+            }
         } catch (\Throwable $exception) {
-            // Tutup ZIP jika masih terbuka.
+            // =========================================
+            // TAHAP 11: ROLLBACK
+            // =========================================
+
+            // Tutup arsip jika masih terbuka.
             $zip->close();
 
-            // Hapus hasil ekstraksi parsial.
-            if ($targetCreated && $disk->directoryExists($targetDirectory)) {
-                if (!$disk->deleteDirectory($targetDirectory)) {
-                    report(new \RuntimeException('Gagal melakukan rollback direktori hasil ekstraksi.'));
+            // Hapus file yang berhasil atau parsial dibuat.
+            if (!empty($createdFiles)) {
+                $disk->delete($createdFiles);
+            }
+
+            // Hapus direktori yang dibuat oleh proses ekstraksi.
+            // Urutkan dari direktori terdalam.
+            foreach (array_reverse(array_unique($createdDirectories)) as $directory) {
+                if ($disk->directoryExists($directory)) {
+                    if (!$disk->deleteDirectory($directory)) {
+                        report(new \RuntimeException('Gagal melakukan rollback direktori: ' . $directory));
+                    }
                 }
             }
 
-            // Catat detail kesalahan untuk administrator.
+            // Catat detail kesalahan.
             report($exception);
 
-            // Tampilkan pesan yang ramah kepada pengguna.
-            $this->dispatch('toast', variant: 'error', title: 'Extraction Failed!', message: 'The archive failed to extract. Make sure the ZIP file is valid and not corrupted.');
+            // Notifikasi kepada pengguna.
+            $this->dispatch('toast', variant: 'error', title: 'Extraction Failed!', message: 'The archive failed to extract. Make sure the ZIP file is valid, does not contain conflicting names, and is not corrupted.');
 
             return;
         }
 
         // =========================================
-        // BERHASIL
+        // TAHAP 12: BERHASIL
         // =========================================
 
-        $this->dispatch('toast', variant: 'success', title: 'Success!', message: 'The archive was successfully extracted to the folder ' . basename($targetDirectory) . '.');
+        $this->dispatch('toast', variant: 'success', title: 'Success!', message: 'The archive was successfully extracted to the current directory.');
 
+        // Beritahu frontend bahwa ekstraksi selesai.
         $this->dispatch('archive-extracted');
     }
 
@@ -1450,41 +1627,426 @@ new class extends Component {
 
         </div>
 
-        {{-- modal upload --}}
-        <div x-on:upload-completed.window="open = false" x-data="{ open: false }" x-on:open-upload-modal.window="open = true"
+
+        {{-- Modal Upload --}}
+        <div x-data="{
+            open: false,
+            dragging: false,
+            uploading: false,
+            progress: 0,
+            stage: 'idle',
+            error: '',
+        
+            selectedFiles: [],
+            selectedPaths: [],
+        
+            formatSize(bytes) {
+                if (bytes < 1024) return bytes + ' B';
+                if (bytes < 1048576) return (bytes / 1024).toFixed(1) + ' KB';
+                return (bytes / 1048576).toFixed(1) + ' MB';
+            },
+        
+            async readEntry(entry, parentPath = '') {
+                if (entry.isFile) {
+                    return await new Promise((resolve, reject) => {
+                        entry.file(
+                            file => resolve([{
+                                file: file,
+                                path: parentPath + entry.name
+                            }]),
+                            reject
+                        );
+                    });
+                }
+        
+                if (entry.isDirectory) {
+                    const reader = entry.createReader();
+                    const children = [];
+        
+                    // Browser dapat mengembalikan isi folder secara bertahap.
+                    while (true) {
+                        const batch = await new Promise((resolve, reject) => {
+                            reader.readEntries(resolve, reject);
+                        });
+        
+                        if (batch.length === 0) break;
+        
+                        children.push(...batch);
+                    }
+        
+                    let results = [];
+        
+                    for (const child of children) {
+                        const childResults = await this.readEntry(
+                            child,
+                            parentPath + entry.name + '/'
+                        );
+        
+                        results.push(...childResults);
+                    }
+        
+                    return results;
+                }
+        
+                return [];
+            },
+        
+            addToQueue(items) {
+                const existing = new Set(
+                    this.selectedFiles.map((file, index) =>
+                        this.selectedPaths[index] + '::' +
+                        file.size + '::' +
+                        file.lastModified
+                    )
+                );
+        
+                let added = 0;
+        
+                for (const item of items) {
+                    const file = item.file;
+                    const path = item.path;
+        
+                    if (!file || !path) continue;
+        
+                    const key =
+                        path + '::' +
+                        file.size + '::' +
+                        file.lastModified;
+        
+                    // Hindari file yang sama masuk dua kali.
+                    if (existing.has(key)) continue;
+        
+                    existing.add(key);
+        
+                    this.selectedFiles.push(file);
+                    this.selectedPaths.push(path);
+        
+                    added++;
+                }
+        
+                if (added > 0) {
+                    this.error = '';
+                    this.stage = 'idle';
+                    this.progress = 0;
+                }
+        
+                return added;
+            },
+        
+            async addDroppedItems(dataTransfer) {
+                const items = Array.from(dataTransfer.items || []);
+                const collected = [];
+        
+                for (const item of items) {
+                    if (item.kind !== 'file') continue;
+        
+                    const entry = item.webkitGetAsEntry ?
+                        item.webkitGetAsEntry() :
+                        null;
+        
+                    if (entry) {
+                        const results = await this.readEntry(entry);
+                        collected.push(...results);
+                    } else {
+                        const file = item.getAsFile();
+        
+                        if (file) {
+                            collected.push({
+                                file: file,
+                                path: file.name
+                            });
+                        }
+                    }
+                }
+        
+                // Fallback jika browser tidak menyediakan DataTransferItem.
+                if (collected.length === 0 && dataTransfer.files?.length) {
+                    for (const file of Array.from(dataTransfer.files)) {
+                        collected.push({
+                            file: file,
+                            path: file.webkitRelativePath || file.name
+                        });
+                    }
+                }
+        
+                return collected;
+            },
+        
+            handleDrop(event) {
+                event.preventDefault();
+        
+                this.dragging = false;
+        
+                if (this.uploading) return;
+        
+                const dataTransfer = event.dataTransfer;
+                const items = Array.from(dataTransfer.items || []);
+        
+                // PENTING:
+                // Ambil seluruh entry sebelum menjalankan await.
+                const entries = [];
+        
+                for (const item of items) {
+                    if (item.kind !== 'file') continue;
+        
+                    const entry = item.webkitGetAsEntry ?
+                        item.webkitGetAsEntry() :
+                        null;
+        
+                    if (entry) {
+                        entries.push({
+                            type: 'entry',
+                            value: entry
+                        });
+        
+                        continue;
+                    }
+        
+                    const file = item.getAsFile();
+        
+                    if (file) {
+                        entries.push({
+                            type: 'file',
+                            value: file
+                        });
+                    }
+                }
+        
+                // Fallback jika browser tidak menyediakan items.
+                if (entries.length === 0 && dataTransfer.files?.length) {
+                    for (const file of Array.from(dataTransfer.files)) {
+                        entries.push({
+                            type: 'file',
+                            value: file
+                        });
+                    }
+                }
+        
+                // Semua entry sudah diamankan.
+                // Sekarang baru lakukan proses asynchronous.
+                this.processDroppedEntries(entries);
+            },
+        
+            async processDroppedEntries(entries) {
+                if (!entries.length) {
+                    this.error = 'No valid files or folders were found.';
+                    return;
+                }
+        
+                try {
+                    const collected = [];
+        
+                    // Baca seluruh entry yang sudah dikumpulkan.
+                    for (const item of entries) {
+                        if (item.type === 'entry') {
+                            const results = await this.readEntry(item.value);
+        
+                            collected.push(...results);
+                        } else {
+                            collected.push({
+                                file: item.value,
+                                path: item.value.name
+                            });
+                        }
+                    }
+        
+                    if (collected.length === 0) {
+                        this.error = 'The selected items do not contain any files.';
+                        return;
+                    }
+        
+                    // Tambahkan seluruh hasil ke antrean.
+                    const added = this.addToQueue(collected);
+        
+                    if (added === 0) {
+                        this.error = 'The selected files are already in the upload list.';
+                    }
+        
+                } catch (error) {
+                    console.error('Drop processing error:', error);
+        
+                    this.error = 'Unable to read the selected files or folders.';
+                }
+            },
+        
+            addPickedFiles(event) {
+                const files = Array.from(event.target.files || []);
+        
+                const collected = files.map(file => ({
+                    file: file,
+                    path: file.webkitRelativePath || file.name
+                }));
+        
+                const added = this.addToQueue(collected);
+        
+                if (files.length && added === 0) {
+                    this.error = 'The selected files are already in the upload list.';
+                }
+        
+                // Reset input agar file yang sama dapat dipilih kembali.
+                event.target.value = '';
+            },
+        
+            removeFile(index) {
+                if (this.uploading) return;
+        
+                this.selectedFiles.splice(index, 1);
+                this.selectedPaths.splice(index, 1);
+        
+                this.error = '';
+                this.progress = 0;
+                this.stage = 'idle';
+            },
+        
+            clearQueue() {
+                if (this.uploading) return;
+        
+                this.selectedFiles = [];
+                this.selectedPaths = [];
+                this.progress = 0;
+                this.error = '';
+                this.stage = 'idle';
+            },
+        
+            async startUpload() {
+                if (this.uploading || this.selectedFiles.length === 0) {
+                    return;
+                }
+        
+                this.uploading = true;
+                this.progress = 0;
+                this.error = '';
+                this.stage = 'uploading';
+        
+                try {
+                    // Bersihkan temporary upload sebelumnya.
+                    await $wire.set('uploads', []);
+        
+                    // Kirim relative path dengan urutan yang sama.
+                    await $wire.set('uploadPaths', this.selectedPaths);
+        
+                    // Upload semua file dalam satu permintaan.
+                    $wire.uploadMultiple(
+                        'uploads',
+                        this.selectedFiles,
+        
+                        // Upload temporary berhasil.
+                        async () => {
+                                this.progress = 100;
+                                this.stage = 'saving';
+        
+                                try {
+                                    // Simpan seluruh file ke storage.
+                                    await $wire.call('uploadFiles');
+        
+                                    // Jika modal masih terbuka, berarti proses
+                                    // belum menghasilkan event upload-completed.
+                                    if (this.open) {
+                                        this.uploading = false;
+                                        this.stage = 'idle';
+                                        this.error = 'Files could not be saved. Please check the notification and try again.';
+                                    }
+                                } catch (error) {
+                                    console.error(error);
+        
+                                    this.uploading = false;
+                                    this.stage = 'idle';
+                                    this.error = 'An error occurred while saving files.';
+                                }
+                            },
+        
+                            // Upload temporary gagal.
+                            (error) => {
+                                console.error(error);
+        
+                                this.uploading = false;
+                                this.stage = 'idle';
+                                this.error = 'Temporary upload failed. Please try again.';
+                            },
+        
+                            // Progress upload.
+                            (event) => {
+                                this.progress = event.detail.progress;
+                            },
+        
+                            // Upload dibatalkan.
+                            () => {
+                                this.uploading = false;
+                                this.stage = 'idle';
+                            }
+                    );
+                } catch (error) {
+                    console.error(error);
+        
+                    this.uploading = false;
+                    this.stage = 'idle';
+                    this.error = 'Unable to start the upload process.';
+                }
+            },
+        
+            resetUpload() {
+                this.dragging = false;
+                this.uploading = false;
+                this.progress = 0;
+                this.stage = 'idle';
+                this.error = '';
+                this.selectedFiles = [];
+                this.selectedPaths = [];
+            },
+        
+            resetUploadState() {
+                this.uploading = false;
+                this.dragging = false;
+        
+                this.selectedFiles = [];
+                this.selectedPaths = [];
+        
+                this.error = '';
+        
+                // Reset progress.
+                this.progress = 0;
+        
+                // Reset status upload jika properti ini digunakan.
+                this.uploadStage = '';
+            },
+        }" x-on:open-upload-modal.window="open = true"
+            x-on:upload-completed.window="
+                open = false;
+                resetUploadState();
+                $wire.$island('filemanager').$refresh();
+            "
             x-on:keydown.escape.window="open = false">
+            {{-- Hidden File Input --}}
+            <input type="file" multiple x-ref="filePicker" x-on:change="addPickedFiles($event)" class="hidden">
+
+            {{-- Modal --}}
             <div x-show="open" x-cloak x-transition.opacity
                 class="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-gray-900/50 p-4"
-                @click.self="open = false">
+                @click.self="if (!uploading) open = false">
                 <div x-show="open" x-transition class="w-full max-w-lg rounded-xl bg-white p-6 shadow-xl dark:bg-gray-800">
-                    {{-- Modal Header --}}
+                    {{-- Header --}}
                     <div class="mb-5 flex items-center justify-between">
                         <div>
                             <h3 class="text-lg font-semibold text-gray-900 dark:text-white">
-                                Upload Files
+                                Upload Files & Folders
                             </h3>
+
                             <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">
-                                Choose the file you want to add to the project.
+                                Select or drag files and folders into the area below.
                             </p>
                         </div>
 
-                        <button type="button" @click="open = false"
+                        <button type="button" @click="if (!uploading) open = false"
                             class="rounded-lg p-2 text-gray-400 hover:bg-gray-100 hover:text-gray-900 dark:hover:bg-gray-700 dark:hover:text-white">
-                            <svg class="size-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
-                                    d="M6 18 18 6M6 6l12 12" />
-                            </svg>
+                            <x-lucide-x class="size-5" />
                         </button>
                     </div>
 
+                    {{-- Destination --}}
                     <div
-                        class="mt-3 rounded mb-3 border border-gray-200 bg-gray-50 p-3 dark:border-gray-700 dark:bg-gray-700/50">
+                        class="mb-4 rounded border border-gray-200 bg-gray-50 p-3 dark:border-gray-700 dark:bg-gray-700/50">
                         <div class="flex items-center gap-2">
-                            <svg class="size-4 text-blue-600 dark:text-blue-400" fill="none" stroke="currentColor"
-                                viewBox="0 0 24 24">
-                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
-                                    d="M3 7a2 2 0 012-2h5l2 2h7a2 2 0 012 2v8a2 2 0 01-2 2H5a2 2 0 01-2-2V7z" />
-                            </svg>
+                            <x-lucide-folder class="size-4 text-blue-600 dark:text-blue-400" />
 
                             <span class="text-xs font-medium text-gray-500 dark:text-gray-400">
                                 Upload destination
@@ -1496,62 +2058,159 @@ new class extends Component {
                         </p>
                     </div>
 
-                    {{-- Upload Form --}}
-                    <form wire:submit="uploadFiles">
-                        <div class="mb-5">
-                            <label for="project-files-upload"
-                                class="mb-2 block text-sm font-medium text-gray-700 dark:text-gray-300">
-                                Select files
-                            </label>
-
-                            <input id="project-files-upload" type="file" wire:model="uploads" multiple
-                                class="block w-full cursor-pointer rounded border border-gray-300 bg-gray-50 text-sm text-gray-900 focus:outline-none dark:border-gray-600 dark:bg-gray-700 dark:text-gray-300">
-
-                            @error('uploads')
-                                <p class="mt-2 text-sm text-red-600">{{ $message }}</p>
-                            @enderror
-
-                            @error('uploads.*')
-                                <p class="mt-2 text-sm text-red-600">{{ $message }}</p>
-                            @enderror
-
-                            <p class="mt-2 text-xs text-gray-500 dark:text-gray-400">
-                                The maximum size of each file is 20 MB.
-                            </p>
+                    {{-- Dropzone --}}
+                    <div x-on:click="$refs.filePicker.click()" x-on:dragenter.prevent="if (!uploading) dragging = true"
+                        x-on:dragover.prevent="if (!uploading) dragging = true"
+                        x-on:dragleave.prevent="
+                    if (!$el.contains($event.relatedTarget)) {
+                        dragging = false;
+                    }
+                "
+                        x-on:drop="handleDrop($event)"
+                        x-bind:class="dragging
+                            ?
+                            'border-blue-500 bg-blue-50 dark:bg-blue-500/10' :
+                            'border-gray-300 bg-gray-50 dark:border-gray-600 dark:bg-gray-700/30'"
+                        x-bind:class="uploading ? 'pointer-events-none opacity-60' : 'cursor-pointer'"
+                        class="flex min-h-44 flex-col items-center justify-center rounded-xl border-2 border-dashed p-6 text-center transition-colors">
+                        <div
+                            class="mb-3 flex size-14 items-center justify-center rounded-full bg-blue-100 dark:bg-blue-500/10">
+                            <x-lucide-cloud-upload class="size-7 text-blue-600 dark:text-blue-400" />
                         </div>
 
-                        {{-- Upload Progress --}}
-                        <div wire:loading wire:target="uploads" class="mb-4">
-                            <div class="h-1.5 w-full overflow-hidden rounded-full bg-gray-200 dark:bg-gray-700">
-                                <div class="h-full w-full animate-pulse rounded-full bg-blue-600"></div>
+                        <p class="font-medium text-gray-800 dark:text-white">
+                            <span x-show="!dragging">
+                                Drop files and folders here
+                            </span>
+
+                            <span x-show="dragging" x-cloak>
+                                Release to add files
+                            </span>
+                        </p>
+
+                        <p class="mt-2 text-xs text-gray-500 dark:text-gray-400">
+                            Or click here to browse files
+                        </p>
+
+                        <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
+                            Supports multiple files, folders and subfolders.
+                        </p>
+                    </div>
+
+                    {{-- Error --}}
+                    <p x-show="error" x-text="error" x-cloak class="mt-3 text-sm text-red-600"></p>
+
+                    {{-- Selected Files --}}
+                    <div x-show="selectedFiles.length > 0" x-cloak class="mt-5">
+                        <div class="mb-2 flex items-center justify-between">
+                            <div class="text-sm font-semibold text-gray-800 dark:text-white">
+                                Selected items
+                                <span class="ml-1 text-gray-500 dark:text-gray-400"
+                                    x-text="'(' + selectedFiles.length + ')'"></span>
                             </div>
-                            <p class="mt-2 text-xs text-gray-500 dark:text-gray-400">
-                                Mengunggah file sementara...
-                            </p>
-                        </div>
 
-                        {{-- Modal Footer --}}
-                        <div class="flex justify-end gap-3">
-                            <button type="button" @click="open = false"
-                                class="rounded border border-gray-300 px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-100 dark:border-gray-600 dark:text-gray-300 dark:hover:bg-gray-700">
-                                Cancel
-                            </button>
-
-                            <button type="submit" wire:loading.attr="disabled" wire:target="uploads,uploadFiles"
-                                class="inline-flex items-center gap-2 rounded bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50">
-                                <span wire:loading.remove wire:target="uploadFiles">
-                                    Upload
-                                </span>
-
-                                <span wire:loading wire:target="uploadFiles">
-                                    Uploading...
-                                </span>
+                            <button type="button" x-on:click.stop="clearQueue()" x-bind:disabled="uploading"
+                                class="text-xs font-medium text-red-600 hover:text-red-700 disabled:opacity-50">
+                                Clear all
                             </button>
                         </div>
-                    </form>
+
+                        <div
+                            class="max-h-52 space-y-1 overflow-y-auto rounded-lg border border-gray-200 p-2 dark:border-gray-700">
+                            <template x-for="(path, index) in selectedPaths" :key="index">
+                                <div
+                                    class="flex items-center gap-2 rounded-md px-2 py-2 hover:bg-gray-50 dark:hover:bg-gray-700/50">
+                                    <div
+                                        class="flex size-8 shrink-0 items-center justify-center rounded bg-gray-100 dark:bg-gray-700">
+                                        <template x-if="path.includes('/')">
+                                            <x-lucide-file class="size-4 text-blue-600 dark:text-blue-400" />
+                                        </template>
+
+                                        <template x-if="!path.includes('/')">
+                                            <x-lucide-file class="size-4 text-gray-500 dark:text-gray-400" />
+                                        </template>
+                                    </div>
+
+                                    <div class="min-w-0 flex-1">
+                                        <p class="truncate text-xs font-medium text-gray-800 dark:text-gray-200"
+                                            x-text="path" x-bind:title="path"></p>
+
+                                        <p class="text-[11px] text-gray-500 dark:text-gray-400"
+                                            x-text="formatSize(selectedFiles[index].size)"></p>
+                                    </div>
+
+                                    <button type="button" x-on:click.stop="removeFile(index)"
+                                        x-bind:disabled="uploading"
+                                        class="rounded p-1 text-gray-400 hover:bg-red-50 hover:text-red-600 disabled:opacity-50 dark:hover:bg-red-500/10"
+                                        title="Remove file">
+                                        <x-lucide-x class="size-4" />
+                                    </button>
+                                </div>
+                            </template>
+                        </div>
+                    </div>
+
+                    {{-- Progress --}}
+                    <div x-show="uploading" x-cloak class="mt-4">
+                        <div class="mb-2 flex items-center justify-between text-xs text-gray-600 dark:text-gray-300">
+                            <span>
+                                <span x-show="stage === 'uploading'">
+                                    Uploading temporary files...
+                                </span>
+
+                                <span x-show="stage === 'saving'">
+                                    Saving files to project...
+                                </span>
+                            </span>
+
+                            <span x-text="Math.round(progress) + '%'"></span>
+                        </div>
+
+                        <div class="h-2 w-full overflow-hidden rounded-full bg-gray-200 dark:bg-gray-700">
+                            <div class="h-full rounded-full bg-blue-600 transition-all"
+                                x-bind:style="'width: ' + progress + '%'"></div>
+                        </div>
+                    </div>
+
+                    {{-- Validation --}}
+                    @error('uploads')
+                        <p class="mt-2 text-sm text-red-600">{{ $message }}</p>
+                    @enderror
+
+                    @error('uploads.*')
+                        <p class="mt-2 text-sm text-red-600">{{ $message }}</p>
+                    @enderror
+
+                    @error('uploadPaths.*')
+                        <p class="mt-2 text-sm text-red-600">{{ $message }}</p>
+                    @enderror
+
+                    {{-- Footer --}}
+                    <div class="mt-5 flex justify-end gap-3">
+                        <button type="button" @click="if (!uploading) open = false"
+                            class="rounded border border-gray-300 px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-100 dark:border-gray-600 dark:text-gray-300 dark:hover:bg-gray-700">
+                            Cancel
+                        </button>
+
+                        <button type="button" x-on:click="startUpload()"
+                            x-bind:disabled="uploading || selectedFiles.length === 0"
+                            class="inline-flex items-center gap-2 rounded bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50">
+                            <x-lucide-upload class="size-4" />
+
+                            <span x-show="!uploading">
+                                Upload
+                            </span>
+
+                            <span x-show="uploading" x-cloak>
+                                Uploading...
+                            </span>
+                        </button>
+                    </div>
                 </div>
             </div>
         </div>
+
+
 
         {{-- modal create item --}}
         <div x-data="{ open: false }" x-on:open-create-modal.window="open = true" x-on:item-created.window="open = false"
