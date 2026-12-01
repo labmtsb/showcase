@@ -224,6 +224,7 @@ new class extends Component {
 <div x-data="{
     activeIndex: 0,
     loadingMore: false,
+    isFullscreen: false,
 
     get total() {
         return this.$wire.loadedCount;
@@ -264,7 +265,6 @@ new class extends Component {
             this.$refs.track.clientWidth
         );
 
-        // Mulai mengambil data ketika tersisa 3 slide.
         if (
             this.total - this.activeIndex <= 3 &&
             this.hasMore &&
@@ -278,8 +278,29 @@ new class extends Component {
                 this.loadingMore = false;
             }
         }
+    },
+
+    async toggleFullscreen() {
+        const container = this.$refs.showcaseContainer;
+
+        if (!container) return;
+
+        try {
+            if (document.fullscreenElement === container) {
+                await document.exitFullscreen();
+            } else if (!document.fullscreenElement) {
+                await container.requestFullscreen();
+            }
+        } catch (error) {
+            console.error('Fullscreen error:', error);
+        }
     }
-}" class="relative min-h-screen overflow-hidden bg-gray-950 text-white rounded-lg shadow-lg">
+}" x-ref="showcaseContainer"
+    x-on:fullscreenchange.window="
+        isFullscreen = document.fullscreenElement === $refs.showcaseContainer
+    "
+    class="showcase-container relative min-h-screen overflow-hidden
+           bg-gray-950 text-white rounded-lg shadow-lg">
 
     @php
         $projects = $this->showcaseProjects;
@@ -308,6 +329,27 @@ new class extends Component {
         </a>
 
         <div class="flex items-center gap-3">
+
+            {{-- Fullscreen Button --}}
+            <button type="button" @click="toggleFullscreen()"
+                class="inline-flex items-center justify-center gap-2
+                        h-9 px-3 rounded-lg
+                        text-sm font-medium text-body
+                        bg-neutral-tertiary border border-default
+                        hover:bg-neutral-secondary
+                        transition"
+                :aria-label="isFullscreen ? 'Keluar dari fullscreen' : 'Masuk fullscreen'"
+                :title="isFullscreen ? 'Keluar dari fullscreen' : 'Fullscreen'">
+                <template x-if="!isFullscreen">
+                    <x-lucide-maximize class="w-4 h-4" />
+                </template>
+
+                <template x-if="isFullscreen">
+                    <x-lucide-minimize class="w-4 h-4" />
+                </template>
+
+                <span class="hidden sm:inline" x-text="isFullscreen ? 'Exit Fullscreen' : 'Fullscreen'"></span>
+            </button>
 
             {{-- Public Gallery Status --}}
             <span class="hidden sm:inline-flex items-center gap-2 text-xs text-body">
@@ -522,7 +564,8 @@ new class extends Component {
                                                 <x-lucide-chevron-left class="w-5 h-5" />
                                             </button>
 
-                                            <button type="button" @click="next()" :disabled="activeIndex >= total - 1"
+                                            <button type="button" @click="next()"
+                                                :disabled="activeIndex >= total - 1"
                                                 class="p-2 rounded-lg text-body hover:bg-neutral-tertiary disabled:opacity-40 disabled:cursor-not-allowed transition"
                                                 aria-label="Proyek berikutnya">
                                                 <x-lucide-chevron-right class="w-5 h-5" />
@@ -555,22 +598,28 @@ new class extends Component {
     </main>
 
     <style>
+        /* Showcase fullscreen */
+        .showcase-container:fullscreen {
+            width: 100%;
+            height: 100%;
+            min-height: 0;
+            max-width: none;
+            max-height: none;
+            overflow: hidden;
+            border-radius: 0;
+            background: var(--color-neutral-primary-soft);
+        }
+
+        /* Fullscreen backdrop */
+        .showcase-container:fullscreen::backdrop {
+            background: var(--color-neutral-primary-soft);
+        }
+
+        /* Slider */
         .showcase-track {
             scrollbar-width: none;
             -ms-overflow-style: none;
             overscroll-behavior-x: contain;
-        }
-
-        .showcase-track::-webkit-scrollbar {
-            display: none;
-        }
-    </style>
-
-
-    <style>
-        .showcase-track {
-            scrollbar-width: none;
-            -ms-overflow-style: none;
             touch-action: pan-y pan-x;
         }
 
