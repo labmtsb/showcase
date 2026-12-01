@@ -30,6 +30,9 @@ new class extends Component {
     public string $transferDestination = '';
 
     #[Locked]
+    public array $transferSourcePaths = [];
+
+    #[Locked]
     public ?string $renamePath = null;
 
     public string $renameName = '';
@@ -37,6 +40,8 @@ new class extends Component {
     public array $expanded = [];
 
     public array $uploads = [];
+
+    public array $selectedItems = [];
 
     public array $uploadPaths = [];
 
@@ -94,6 +99,8 @@ new class extends Component {
             // Jadikan folder yang dibuka sebagai direktori aktif.
             $this->currentDirectory = $path;
         }
+
+        $this->selectedItems = [];
     }
 
     private function isInsideRoot(string $path): bool
@@ -152,6 +159,10 @@ new class extends Component {
         abort_unless($disk->directoryExists($path), 404);
 
         $this->currentDirectory = $path;
+
+        $this->currentDirectory = $path;
+
+        $this->selectedItems = [];
     }
 
     public function goUp(): void
@@ -169,6 +180,10 @@ new class extends Component {
         }
 
         $this->currentDirectory = $parent;
+
+        $this->currentDirectory = $parent;
+
+        $this->selectedItems = [];
     }
 
     private function getCurrentDirectoryItems(): array
@@ -610,6 +625,19 @@ new class extends Component {
 
     public function confirmTransfer(): void
     {
+        if ($this->transferSourceType === 'bulk') {
+            $this->confirmBulkTransfer();
+
+            return;
+        }
+
+        // Jika transfer merupakan bulk move.
+        if ($this->transferSourceType === 'bulk') {
+            $this->confirmBulkMove();
+
+            return;
+        }
+
         // Validasi jenis operasi.
         abort_unless(in_array($this->transferOperation, ['copy', 'move'], true), 400);
 
@@ -730,6 +758,7 @@ new class extends Component {
     private function resetTransfer(): void
     {
         $this->transferSourcePath = null;
+        $this->transferSourcePaths = [];
         $this->transferSourceType = null;
         $this->transferOperation = null;
         $this->transferDestination = $this->currentDirectory;
@@ -1498,6 +1527,595 @@ new class extends Component {
             ])
             ->deleteFileAfterSend(true);
     }
+
+    public function toggleSelectAll(): void
+    {
+        $nodes = $this->getCurrentDirectoryItems();
+
+        $currentPaths = array_column($nodes, 'path');
+
+        if (empty($currentPaths)) {
+            return;
+        }
+
+        $selectedPaths = array_intersect($currentPaths, $this->selectedItems);
+
+        // Jika seluruh item sudah dipilih, batalkan pilihan.
+        if (count($selectedPaths) === count($currentPaths)) {
+            $this->selectedItems = [];
+
+            return;
+        }
+
+        // Pilih seluruh item pada direktori aktif.
+        $this->selectedItems = $currentPaths;
+    }
+
+    public function clearSelection(): void
+    {
+        $this->selectedItems = [];
+    }
+
+    public function bulkDeleteSelected(): void
+    {
+        if (empty($this->selectedItems)) {
+            $this->dispatch('toast', variant: 'error', title: 'No Items Selected!', message: 'Please select at least one file or folder.');
+
+            return;
+        }
+
+        abort_unless($this->isInsideRoot($this->currentDirectory), 403);
+
+        $disk = Storage::disk('local');
+
+        $deletedCount = 0;
+        $failedCount = 0;
+
+        // Hilangkan duplikasi path.
+        $selectedPaths = array_unique($this->selectedItems);
+
+        foreach ($selectedPaths as $path) {
+            try {
+                // Normalisasi path.
+                $path = str_replace('\\', '/', $path);
+
+                // Validasi path traversal.
+                abort_if(in_array('..', explode('/', $path), true) || in_array('.', explode('/', $path), true), 403);
+
+                $path = trim($path, '/');
+
+                // Pastikan path berada di dalam root project.
+                abort_unless($this->isInsideRoot($path), 403);
+
+                // Root project tidak boleh dihapus.
+                abort_if($path === $this->rootPath, 403);
+
+                // Hanya izinkan item yang berada langsung
+                // di dalam direktori aktif.
+                abort_unless(dirname($path) === $this->currentDirectory, 403);
+
+                // Periksa apakah item merupakan folder atau file.
+                $isDirectory = $disk->directoryExists($path);
+
+                $isFile = $disk->exists($path) && !$isDirectory;
+
+                if (!$isDirectory && !$isFile) {
+                    $failedCount++;
+
+                    continue;
+                }
+
+                // Hapus folder beserta seluruh isinya.
+                if ($isDirectory) {
+                    $success = $disk->deleteDirectory($path);
+
+                    if ($success) {
+                        // Bersihkan state folder yang sudah dihapus.
+                        foreach (array_keys($this->expanded) as $expandedPath) {
+                            if ($expandedPath === $path || str_starts_with($expandedPath, $path . '/')) {
+                                unset($this->expanded[$expandedPath]);
+                            }
+                        }
+                    }
+                } else {
+                    // Hapus file.
+                    $success = $disk->delete($path);
+                }
+
+                if (!$success) {
+                    $failedCount++;
+
+                    continue;
+                }
+
+                $deletedCount++;
+            } catch (\Throwable $e) {
+                report($e);
+
+                $failedCount++;
+            }
+        }
+
+        // Reset pilihan setelah proses selesai.
+        $this->selectedItems = [];
+
+        // Tampilkan hasil penghapusan.
+        if ($failedCount === 0) {
+            $this->dispatch('toast', variant: 'success', title: 'Success!', message: $deletedCount . ' item(s) successfully deleted.');
+        } elseif ($deletedCount > 0) {
+            $this->dispatch('toast', variant: 'error', title: 'Partially Completed!', message: $deletedCount . ' item(s) deleted, but ' . $failedCount . ' item(s) could not be deleted.');
+        } else {
+            $this->dispatch('toast', variant: 'error', title: 'Delete Failed!', message: 'Unable to delete the selected items.');
+        }
+
+        // Beritahu Alpine untuk memperbarui tampilan jika diperlukan.
+        $this->dispatch('bulk-delete-completed');
+    }
+
+    public function startBulkTransfer(string $operation): void
+    {
+        abort_unless(in_array($operation, ['copy', 'move'], true), 400);
+
+        $disk = Storage::disk('local');
+
+        $nodes = $this->getCurrentDirectoryItems();
+        $availablePaths = array_column($nodes, 'path');
+
+        // Hanya mengambil item yang tersedia di direktori saat ini.
+        $selectedPaths = array_values(array_unique(array_intersect($availablePaths, $this->selectedItems)));
+
+        if (empty($selectedPaths)) {
+            $this->dispatch('toast', variant: 'error', title: 'No Items Selected!', message: 'Please select at least one file or folder.');
+
+            return;
+        }
+
+        abort_unless($this->isInsideRoot($this->currentDirectory), 403);
+        abort_unless($disk->directoryExists($this->currentDirectory), 404);
+
+        $this->transferSourcePaths = $selectedPaths;
+        $this->transferSourcePath = null;
+        $this->transferSourceType = 'bulk';
+        $this->transferOperation = $operation;
+        $this->transferDestination = $this->currentDirectory;
+
+        $this->resetValidation();
+
+        $this->dispatch('open-transfer-modal');
+    }
+
+    private function confirmBulkTransfer(): void
+    {
+        abort_unless(in_array($this->transferOperation, ['copy', 'move'], true), 400);
+
+        abort_if(empty($this->transferSourcePaths), 400);
+
+        $disk = Storage::disk('local');
+        $operation = $this->transferOperation;
+
+        $destination = str_replace('\\', '/', $this->transferDestination);
+
+        abort_if(in_array('..', explode('/', $destination), true) || in_array('.', explode('/', $destination), true), 403);
+
+        $destination = trim($destination, '/');
+
+        abort_unless($this->isInsideRoot($destination), 403);
+
+        if (!$disk->directoryExists($destination)) {
+            $this->dispatch('toast', variant: 'error', title: 'Destination Not Found!', message: 'The target directory was not found or is no longer available.');
+
+            return;
+        }
+
+        $sourceDirectory = $this->currentDirectory;
+        $items = [];
+
+        /*
+        |--------------------------------------------------------------------------
+        | Preflight Validation
+        |--------------------------------------------------------------------------
+        | Validasi seluruh sumber dan target sebelum mulai memproses item.
+        */
+
+        foreach (array_unique($this->transferSourcePaths) as $source) {
+            $source = str_replace('\\', '/', $source);
+
+            abort_if(in_array('..', explode('/', $source), true) || in_array('.', explode('/', $source), true), 403);
+
+            $source = trim($source, '/');
+
+            abort_unless($this->isInsideRoot($source), 403);
+            abort_if($source === $this->rootPath, 403);
+
+            // Sumber harus merupakan item langsung dari direktori asal.
+            abort_unless(dirname($source) === $sourceDirectory, 403);
+
+            $isDirectory = $disk->directoryExists($source);
+            $isFile = $disk->exists($source) && !$isDirectory;
+
+            if (!$isDirectory && !$isFile) {
+                $this->dispatch('toast', variant: 'error', title: 'Source Not Found!', message: 'One or more selected items could not be found.');
+
+                return;
+            }
+
+            // Mencegah folder disalin atau dipindahkan ke dalam dirinya sendiri.
+            if ($isDirectory && ($destination === $source || str_starts_with($destination, $source . '/'))) {
+                $this->dispatch('toast', variant: 'error', title: 'Invalid Destination!', message: 'The destination cannot be inside one of the selected folders.');
+
+                return;
+            }
+
+            $target = rtrim($destination, '/') . '/' . basename($source);
+
+            // Jangan menimpa item yang sudah ada.
+            if ($disk->exists($target) || $disk->directoryExists($target)) {
+                $this->dispatch('toast', variant: 'error', title: 'Item Already Exists!', message: basename($target) . ' already exists in the destination directory.');
+
+                return;
+            }
+
+            $items[] = [
+                'source' => $source,
+                'target' => $target,
+                'type' => $isDirectory ? 'folder' : 'file',
+            ];
+        }
+
+        if (empty($items)) {
+            return;
+        }
+
+        /*
+        |--------------------------------------------------------------------------
+        | Execute Transfer
+        |--------------------------------------------------------------------------
+        */
+
+        $attemptedItems = [];
+
+        try {
+            foreach ($items as $item) {
+                $source = $item['source'];
+                $target = $item['target'];
+
+                // Pemeriksaan ulang untuk menghindari target yang muncul
+                // setelah proses preflight.
+                if ($disk->exists($target) || $disk->directoryExists($target)) {
+                    throw new \RuntimeException('Destination item already exists: ' . $target);
+                }
+
+                $attemptedItems[] = $item;
+
+                if ($item['type'] === 'folder') {
+                    if ($operation === 'copy') {
+                        $success = File::copyDirectory($disk->path($source), $disk->path($target));
+                    } else {
+                        // Folder berada pada disk lokal yang sama.
+                        $success = rename($disk->path($source), $disk->path($target));
+                    }
+                } else {
+                    $success = $operation === 'copy' ? $disk->copy($source, $target) : $disk->move($source, $target);
+                }
+
+                if (!$success) {
+                    throw new \RuntimeException('Failed to ' . $operation . ' item: ' . $source);
+                }
+            }
+        } catch (\Throwable $e) {
+            report($e);
+
+            /*
+            |--------------------------------------------------------------------------
+            | Rollback
+            |--------------------------------------------------------------------------
+            | Menghapus hasil copy atau mengembalikan item yang sudah dipindahkan.
+            */
+
+            foreach (array_reverse($attemptedItems) as $item) {
+                try {
+                    $source = $item['source'];
+                    $target = $item['target'];
+
+                    if ($operation === 'copy') {
+                        if ($item['type'] === 'folder') {
+                            $disk->deleteDirectory($target);
+                        } else {
+                            $disk->delete($target);
+                        }
+                    } else {
+                        if ($item['type'] === 'folder') {
+                            $rollbackSuccess = rename($disk->path($target), $disk->path($source));
+                        } else {
+                            $rollbackSuccess = $disk->move($target, $source);
+                        }
+
+                        if (!$rollbackSuccess) {
+                            report(new \RuntimeException('Rollback failed: ' . $target . ' -> ' . $source));
+                        }
+                    }
+                } catch (\Throwable $rollbackException) {
+                    report($rollbackException);
+                }
+            }
+
+            $this->dispatch('toast', variant: 'error', title: 'Transfer Failed!', message: 'An error occurred while processing the selected items. Please try again.');
+
+            return;
+        }
+
+        /*
+        |--------------------------------------------------------------------------
+        | Success
+        |--------------------------------------------------------------------------
+        */
+
+        $total = count($attemptedItems);
+
+        // Untuk copy, item asal tetap ada. Untuk move, pilihan dibersihkan juga.
+        $this->selectedItems = [];
+
+        $this->resetTransfer();
+
+        $this->dispatch('toast', variant: 'success', title: 'Success!', message: $total . ' item(s) successfully ' . ($operation === 'copy' ? 'copied.' : 'moved.'));
+
+        $this->dispatch('transfer-completed');
+    }
+
+    public function downloadSelectedItems()
+    {
+        $disk = Storage::disk('local');
+
+        // Pastikan direktori saat ini masih valid.
+        abort_unless($this->isInsideRoot($this->currentDirectory), 403);
+        abort_unless($disk->directoryExists($this->currentDirectory), 404);
+
+        // Ambil item yang benar-benar tersedia pada direktori saat ini.
+        $nodes = $this->getCurrentDirectoryItems();
+        $availablePaths = array_column($nodes, 'path');
+
+        $selectedPaths = array_values(array_unique(array_intersect($availablePaths, $this->selectedItems)));
+
+        if (empty($selectedPaths)) {
+            $this->dispatch('toast', variant: 'error', title: 'No Items Selected!', message: 'Please select at least one file or folder.');
+
+            return;
+        }
+
+        // Pastikan ekstensi ZIP tersedia.
+        if (!class_exists(\ZipArchive::class)) {
+            $this->dispatch('toast', variant: 'error', title: 'ZIP Extension Unavailable!', message: 'The ZIP archive creation feature isn’t available on the server yet.');
+
+            return;
+        }
+
+        /*
+        |--------------------------------------------------------------------------
+        | Temporary Directory
+        |--------------------------------------------------------------------------
+        */
+
+        $tempDirectory = storage_path('app/private/download-temp');
+
+        if (!is_dir($tempDirectory) && !mkdir($tempDirectory, 0750, true) && !is_dir($tempDirectory)) {
+            $this->dispatch('toast', variant: 'error', title: 'Download Failed!', message: "The server can't prepare the temporary archive file.");
+
+            return;
+        }
+
+        $zipFilename = 'project-files-' . date('Ymd-His') . '.zip';
+        $zipPath = $tempDirectory . '/' . \Illuminate\Support\Str::uuid() . '.zip';
+
+        $zip = new \ZipArchive();
+
+        $opened = $zip->open($zipPath, \ZipArchive::CREATE | \ZipArchive::OVERWRITE);
+
+        if ($opened !== true) {
+            @unlink($zipPath);
+
+            $this->dispatch('toast', variant: 'error', title: 'Archive Creation Failed!', message: 'The server failed to create a ZIP archive.');
+
+            return;
+        }
+
+        /*
+        |--------------------------------------------------------------------------
+        | Archive Limits
+        |--------------------------------------------------------------------------
+        */
+
+        $maxEntries = 5000;
+        $maxUncompressedSize = 500 * 1024 * 1024; // 500 MB
+
+        $entryCount = 0;
+        $totalSize = 0;
+
+        try {
+            foreach ($selectedPaths as $source) {
+                // Normalisasi dan validasi path.
+                $source = str_replace('\\', '/', $source);
+
+                abort_if(in_array('..', explode('/', $source), true) || in_array('.', explode('/', $source), true), 403);
+
+                $source = trim($source, '/');
+
+                abort_unless($this->isInsideRoot($source), 403);
+                abort_if($source === $this->rootPath, 403);
+
+                // Item harus merupakan anak langsung direktori saat ini.
+                abort_unless(dirname($source) === $this->currentDirectory, 403);
+
+                $isDirectory = $disk->directoryExists($source);
+                $isFile = $disk->exists($source) && !$isDirectory;
+
+                if (!$isDirectory && !$isFile) {
+                    throw new \RuntimeException('Selected item not found: ' . $source);
+                }
+
+                $absolutePath = $disk->path($source);
+
+                // Tolak symbolic link.
+                if (is_link($absolutePath)) {
+                    throw new \RuntimeException('Symbolic link is not allowed: ' . $source);
+                }
+
+                $itemName = basename($source);
+
+                /*
+                |--------------------------------------------------------------------------
+                | Selected File
+                |--------------------------------------------------------------------------
+                */
+
+                if ($isFile) {
+                    if (!is_file($absolutePath) || !is_readable($absolutePath)) {
+                        throw new \RuntimeException('File cannot be read: ' . $source);
+                    }
+
+                    $entryCount++;
+
+                    if ($entryCount > $maxEntries) {
+                        throw new \RuntimeException('Archive contains too many entries.');
+                    }
+
+                    $size = filesize($absolutePath);
+
+                    if ($size === false) {
+                        throw new \RuntimeException('Unable to determine file size: ' . $source);
+                    }
+
+                    $totalSize += $size;
+
+                    if ($totalSize > $maxUncompressedSize) {
+                        throw new \RuntimeException('Total archive size exceeds 500 MB.');
+                    }
+
+                    if (!$zip->addFile($absolutePath, $itemName)) {
+                        throw new \RuntimeException('Failed to add file to archive: ' . $source);
+                    }
+
+                    continue;
+                }
+
+                /*
+                |--------------------------------------------------------------------------
+                | Selected Folder
+                |--------------------------------------------------------------------------
+                | Isi folder dimasukkan ke dalam subfolder dengan nama aslinya.
+                */
+
+                $entryCount++;
+
+                if ($entryCount > $maxEntries) {
+                    throw new \RuntimeException('Archive contains too many entries.');
+                }
+
+                // Tambahkan folder utama, termasuk jika folder kosong.
+                if (!$zip->addEmptyDir($itemName)) {
+                    throw new \RuntimeException('Failed to add folder to archive: ' . $source);
+                }
+
+                $iterator = new \RecursiveIteratorIterator(new \RecursiveDirectoryIterator($absolutePath, \FilesystemIterator::SKIP_DOTS), \RecursiveIteratorIterator::SELF_FIRST);
+
+                foreach ($iterator as $item) {
+                    // Jangan mengikuti atau memasukkan symbolic link.
+                    if ($item->isLink()) {
+                        throw new \RuntimeException('Folder contains an unauthorized symbolic link.');
+                    }
+
+                    $entryCount++;
+
+                    if ($entryCount > $maxEntries) {
+                        throw new \RuntimeException('Archive contains too many entries.');
+                    }
+
+                    $itemPath = $item->getPathname();
+
+                    // Path relatif terhadap folder sumber.
+                    $relativePath = substr($itemPath, strlen($absolutePath) + 1);
+
+                    $relativePath = str_replace(DIRECTORY_SEPARATOR, '/', $relativePath);
+
+                    // Semua isi folder ditempatkan di bawah nama folder asal.
+                    $entryName = $itemName . '/' . $relativePath;
+
+                    if ($item->isDir()) {
+                        if (!$zip->addEmptyDir($entryName)) {
+                            throw new \RuntimeException('Failed to add directory to archive.');
+                        }
+
+                        continue;
+                    }
+
+                    if (!$item->isFile() || !$item->isReadable()) {
+                        throw new \RuntimeException('A file cannot be read.');
+                    }
+
+                    $size = $item->getSize();
+
+                    $totalSize += $size;
+
+                    if ($totalSize > $maxUncompressedSize) {
+                        throw new \RuntimeException('Total archive size exceeds 500 MB.');
+                    }
+
+                    if (!$zip->addFile($itemPath, $entryName)) {
+                        throw new \RuntimeException('Failed to add file to archive.');
+                    }
+                }
+            }
+
+            /*
+            |--------------------------------------------------------------------------
+            | Finish Archive
+            |--------------------------------------------------------------------------
+            */
+
+            if (!$zip->close()) {
+                throw new \RuntimeException('Failed to finish creating ZIP archive.');
+            }
+        } catch (\Throwable $exception) {
+            // Tutup arsip jika masih terbuka.
+            $zip->close();
+
+            // Hapus arsip sementara jika proses gagal.
+            if (is_file($zipPath)) {
+                @unlink($zipPath);
+            }
+
+            report($exception);
+
+            $this->dispatch('toast', variant: 'error', title: 'Download Failed!', message: 'The selected items failed to be processed into a ZIP archive. Please try again.');
+
+            return;
+        }
+
+        /*
+        |--------------------------------------------------------------------------
+        | Validate Archive
+        |--------------------------------------------------------------------------
+        */
+
+        if (!is_file($zipPath) || !is_readable($zipPath)) {
+            @unlink($zipPath);
+
+            $this->dispatch('toast', variant: 'error', title: 'Download Failed!', message: "The ZIP archive couldn't be created.");
+
+            return;
+        }
+
+        /*
+        |--------------------------------------------------------------------------
+        | Download
+        |--------------------------------------------------------------------------
+        */
+
+        return response()
+            ->download($zipPath, $zipFilename, [
+                'Content-Type' => 'application/zip',
+            ])
+            ->deleteFileAfterSend(true);
+    }
 };
 ?>
 
@@ -2210,8 +2828,6 @@ new class extends Component {
             </div>
         </div>
 
-
-
         {{-- modal create item --}}
         <div x-data="{ open: false }" x-on:open-create-modal.window="open = true" x-on:item-created.window="open = false"
             x-on:keydown.escape.window="open = false">
@@ -2351,7 +2967,12 @@ new class extends Component {
                     <div class="mb-5 flex items-center justify-between">
                         <div>
                             <h3 class="text-lg font-semibold text-gray-900 dark:text-white">
-                                {{ $transferOperation === 'copy' ? 'Copy Item' : 'Move Item' }}
+                                @if ($transferSourceType === 'bulk')
+                                    {{ $transferOperation === 'copy' ? 'Copy' : 'Move' }}
+                                    {{ count($transferSourcePaths) }} Items
+                                @else
+                                    {{ $transferOperation === 'copy' ? 'Copy Item' : 'Move Item' }}
+                                @endif
                             </h3>
 
                             <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">
@@ -2499,11 +3120,19 @@ new class extends Component {
                         </button>
 
                         <button type="button" wire:click="confirmTransfer"
-                            wire:confirm="{{ $transferOperation === 'move' ? 'Yakin ingin memindahkan item ini?' : 'Yakin ingin menyalin item ini?' }}"
+                            wire:confirm="{{ $transferSourceType === 'bulk'
+                                ? 'Are you sure you want to ' . $transferOperation . ' ' . count($transferSourcePaths) . ' selected items?'
+                                : ($transferOperation === 'move'
+                                    ? 'Are you sure you want to move this item?'
+                                    : 'Are you sure you want to copy this item?') }}"
                             wire:loading.attr="disabled" wire:target="confirmTransfer"
                             class="inline-flex items-center gap-2 rounded px-4 py-2 text-sm font-medium text-white disabled:cursor-not-allowed disabled:opacity-50 {{ $transferOperation === 'move' ? 'bg-amber-600 hover:bg-amber-700' : 'bg-blue-600 hover:bg-blue-700' }}">
                             <span wire:loading.remove wire:target="confirmTransfer">
-                                {{ $transferOperation === 'move' ? 'Move Here' : 'Copy Here' }}
+                                @if ($transferOperation === 'copy')
+                                    Copy Here
+                                @else
+                                    Move Here
+                                @endif
                             </span>
 
                             <span wire:loading wire:target="confirmTransfer">
@@ -2603,12 +3232,126 @@ new class extends Component {
         {{-- modal editor --}}
         <livewire:pages::project.manage.editor :root-path="$rootPath" />
 
+        {{-- Bulk Action Toolbar --}}
+        @if (count($selectedItems) > 0)
+            <div
+                class="flex flex-wrap items-center justify-between gap-3 border-b border-gray-200 bg-blue-50 px-5 py-3 dark:border-gray-700 dark:bg-blue-500/10">
+
+                {{-- Selected Information --}}
+                <div class="flex items-center gap-2 text-sm text-blue-700 dark:text-blue-300">
+                    <x-lucide-check-circle class="size-4" />
+
+                    <span class="font-medium">
+                        {{ count($selectedItems) }} item(s) selected
+                    </span>
+                </div>
+
+                {{-- Bulk Actions --}}
+                <div class="flex items-center gap-2">
+
+                    {{-- Clear Selection --}}
+                    <button type="button" wire:click="clearSelection" wire:loading.attr="disabled"
+                        wire:target="bulkDeleteSelected"
+                        class="inline-flex items-center gap-2 rounded-lg border border-gray-300 bg-white px-2.5 py-1.5 text-xs font-medium text-gray-700 transition-colors hover:bg-gray-100 disabled:opacity-50 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-300 dark:hover:bg-gray-700">
+
+                        <x-lucide-x class="size-3" />
+
+                        <span>Clear</span>
+                    </button>
+
+                    {{-- Download Selected --}}
+                    <button type="button" wire:click="downloadSelectedItems" wire:loading.attr="disabled"
+                        wire:target="downloadSelectedItems"
+                        class="cursor-pointer inline-flex items-center gap-2 rounded-lg bg-emerald-600 px-2.5 py-1.5 text-xs font-medium text-white transition-colors hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-50">
+
+                        <span wire:loading.remove wire:target="downloadSelectedItems"
+                            class="inline-flex items-center gap-2">
+                            <x-lucide-download class="size-3" />
+                            Download
+                        </span>
+
+                        <span wire:loading wire:target="downloadSelectedItems" class="inline-flex items-center gap-2">
+                            <x-lucide-loader-circle class="size-3 animate-spin inline" />
+                            Preparing ZIP...
+                        </span>
+                    </button>
+
+                    {{-- Copy Selected --}}
+                    <button type="button" wire:click="startBulkTransfer('copy')" wire:loading.attr="disabled"
+                        wire:target="startBulkTransfer"
+                        class="cursor-pointer inline-flex items-center gap-2 rounded-lg bg-blue-600 px-2.5 py-1.5 text-xs font-medium text-white transition-colors hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50">
+
+                        <span wire:loading.remove wire:target="startBulkTransfer" class="inline-flex items-center gap-2">
+                            <x-lucide-copy class="size-3" />
+                            Copy
+                        </span>
+
+                        <span wire:loading wire:target="startBulkTransfer" class="inline-flex items-center gap-2">
+                            <x-lucide-loader-circle class="size-3 animate-spin inline" />
+                            Preparing...
+                        </span>
+                    </button>
+
+                    {{-- Move Selected --}}
+                    <button type="button" wire:click="startBulkTransfer('move')" wire:loading.attr="disabled"
+                        wire:target="startBulkTransfer"
+                        class="cursor-pointer inline-flex items-center gap-2 rounded-lg bg-amber-500 px-2.5 py-1.5 text-xs font-medium text-white transition-colors hover:bg-amber-600 disabled:cursor-not-allowed disabled:opacity-50">
+
+                        <span wire:loading.remove wire:target="startBulkTransfer" class="inline-flex items-center gap-2">
+                            <x-lucide-folder-input class="size-3" />
+                            Move
+                        </span>
+
+                        <span wire:loading wire:target="startBulkTransfer" class="inline-flex items-center gap-2">
+                            <x-lucide-loader-circle class="size-3 animate-spin inline" />
+                            Preparing...
+                        </span>
+                    </button>
+
+                    {{-- Delete Selected --}}
+                    <button type="button" wire:click="bulkDeleteSelected"
+                        wire:confirm="Are you sure you want to delete {{ count($selectedItems) }} selected item(s)? All contents inside selected folders will also be deleted."
+                        wire:loading.attr="disabled" wire:target="bulkDeleteSelected"
+                        class="cursor-pointer inline-flex items-center gap-2 rounded-lg bg-red-600 px-2.5 py-1.5 text-xs font-medium text-white transition-colors hover:bg-red-700 disabled:cursor-not-allowed disabled:opacity-50">
+
+                        <span wire:loading.remove wire:target="bulkDeleteSelected" class="inline-flex items-center gap-2">
+                            <x-lucide-trash-2 class="size-3" />
+                            Delete
+                        </span>
+
+                        <span wire:loading wire:target="bulkDeleteSelected" class="inline-flex items-center gap-2">
+                            <x-lucide-loader-circle class="size-3 animate-spin" />
+                            Deleting...
+                        </span>
+                    </button>
+
+                </div>
+            </div>
+        @endif
+
         {{-- Column Header --}}
+        @php
+            $allSelected =
+                count($nodes) > 0 &&
+                count(array_intersect(array_column($nodes, 'path'), $selectedItems)) === count($nodes);
+        @endphp
+
         <div
-            class="grid grid-cols-[minmax(0,1fr)_70px_120px_70px] gap-3 border-b border-gray-200 bg-gray-50 px-5 py-2.5 text-xs font-medium text-gray-500 dark:border-gray-700 dark:bg-gray-700/40 dark:text-gray-400">
+            class="grid grid-cols-[36px_minmax(0,1fr)_70px_120px_70px] items-center gap-3 border-b border-gray-200 bg-gray-50 px-5 py-2.5 text-xs font-medium text-gray-500 dark:border-gray-700 dark:bg-gray-700/40 dark:text-gray-400">
+
+            {{-- Select All --}}
+            <div class="flex items-center justify-center">
+                <input type="checkbox" @checked($allSelected) wire:click="toggleSelectAll"
+                    wire:loading.attr="disabled" wire:target="toggleSelectAll" aria-label="Select all items"
+                    class="size-4 cursor-pointer rounded border-gray-300 text-blue-600 focus:ring-blue-500 dark:border-gray-600 dark:bg-gray-800 dark:ring-offset-gray-800">
+            </div>
+
             <span>Name</span>
+
             <span class="text-right">Size</span>
+
             <span class="text-right">Modified</span>
+
             <span class="text-right">Actions</span>
         </div>
 
@@ -2616,8 +3359,25 @@ new class extends Component {
         <div class="divide-y divide-gray-100 dark:divide-gray-700/70 min-h-[350px]">
 
             @forelse ($nodes as $node)
-                <div wire:key="file-node-{{ md5($node['path']) }}"
-                    class="grid grid-cols-[minmax(0,1fr)_70px_120px_70px] items-center gap-3 px-5 py-2.5 transition-colors hover:bg-gray-50 dark:hover:bg-gray-700/40">
+                <div wire:key="file-node-{{ md5($node['path']) }}" @class([
+                    'grid grid-cols-[36px_minmax(0,1fr)_70px_120px_70px] items-center gap-3 px-5 py-2.5 transition-colors',
+                    'bg-blue-50 dark:bg-blue-500/10' => in_array(
+                        $node['path'],
+                        $selectedItems,
+                        true),
+                    'hover:bg-gray-50 dark:hover:bg-gray-700/40' => !in_array(
+                        $node['path'],
+                        $selectedItems,
+                        true),
+                ])>
+
+                    {{-- Selection Checkbox --}}
+                    <div class="flex items-center justify-center">
+                        <input type="checkbox" wire:model.live="selectedItems" value="{{ $node['path'] }}"
+                            aria-label="Select {{ $node['name'] }}"
+                            class="size-4 cursor-pointer rounded border-gray-300 text-blue-600 focus:ring-blue-500 dark:border-gray-600 dark:bg-gray-800 dark:ring-offset-gray-800">
+                    </div>
+
 
                     {{-- Name --}}
                     <div class="flex min-w-0 items-center gap-2">
@@ -2823,7 +3583,7 @@ new class extends Component {
                                         disabled:opacity-50
                                         dark:text-gray-300 dark:hover:bg-amber-500/10
                                         dark:hover:text-amber-400">
-                                <x-lucide-scissors class="size-4" />
+                                <x-lucide-folder-input class="size-4" />
                                 <span>Move</span>
                             </button>
 
