@@ -1,0 +1,402 @@
+<?php
+
+use App\Models\Project;
+use App\Models\ProjectComment;
+use Illuminate\Support\Facades\DB;
+use Livewire\Attributes\Computed;
+use Livewire\Attributes\Locked;
+use Livewire\Attributes\On;
+use Livewire\Component;
+use Livewire\WithPagination;
+
+new class extends Component {
+    use WithPagination;
+
+    #[Locked]
+    public ?int $projectId = null;
+
+    public bool $show = false;
+
+    public string $body = '';
+
+    /**
+     * Membuka modal komentar untuk proyek tertentu.
+     */
+    #[On('open-project-comments')]
+    public function open(int $projectId): void
+    {
+        $project = Project::query()->whereKey($projectId)->where('visibility', 'public')->firstOrFail();
+
+        $this->projectId = $project->id;
+
+        $this->body = '';
+
+        $this->resetPage('commentsPage');
+
+        $this->show = true;
+
+        unset($this->comments);
+    }
+
+    /**
+     * Mengambil komentar proyek.
+     */
+    #[Computed]
+    public function comments()
+    {
+        abort_if(!$this->projectId, 404);
+
+        return ProjectComment::query()
+            ->with(['user:id,name,avatar'])
+            ->where('project_id', $this->projectId)
+            ->latest()
+            ->paginate(8, ['*'], 'commentsPage');
+    }
+
+    /**
+     * Menambahkan komentar baru.
+     */
+    public function addComment(): void
+    {
+        abort_unless(auth()->check(), 401);
+
+        $validated = $this->validate([
+            'body' => ['required', 'string', 'max:2000'],
+        ]);
+
+        $body = trim($validated['body']);
+
+        if ($body === '') {
+            $this->addError('body', 'Komentar tidak boleh kosong.');
+
+            return;
+        }
+
+        DB::transaction(function () use ($body) {
+            $project = Project::query()->whereKey($this->projectId)->where('visibility', 'public')->lockForUpdate()->firstOrFail();
+
+            $project->comments()->create([
+                'user_id' => auth()->id(),
+                'body' => $body,
+            ]);
+
+            $project->increment('comments');
+        });
+
+        // Kosongkan form setelah berhasil.
+        $this->reset('body');
+
+        // Kembali ke halaman komentar pertama agar
+        // komentar terbaru langsung terlihat.
+        $this->resetPage('commentsPage');
+
+        // Ambil kembali data komentar terbaru.
+        unset($this->comments);
+
+        // Perbarui counter pada halaman Showcase.
+        $this->dispatch('project-comments-updated', projectId: $this->projectId);
+
+        $this->dispatch('toast', variant: 'success', title: 'Berhasil!', message: 'Komentar berhasil ditambahkan.');
+    }
+
+    /**
+     * Menghapus komentar milik user yang sedang login.
+     */
+    public function deleteComment(int $commentId): void
+    {
+        abort_unless(auth()->check(), 401);
+
+        DB::transaction(function () use ($commentId) {
+            $project = Project::query()->whereKey($this->projectId)->lockForUpdate()->firstOrFail();
+
+            $comment = ProjectComment::query()->whereKey($commentId)->where('project_id', $project->id)->where('user_id', auth()->id())->firstOrFail();
+
+            // Hanya komentar milik user sendiri yang ditemukan.
+            $comment->delete();
+
+            // Hindari counter menjadi negatif.
+            if ($project->comments > 0) {
+                $project->decrement('comments');
+            }
+        });
+
+        unset($this->comments);
+
+        $this->dispatch('project-comments-updated', projectId: $this->projectId);
+
+        $this->dispatch('toast', variant: 'success', title: 'Berhasil!', message: 'Komentar berhasil dihapus.');
+    }
+
+    /**
+     * Menutup modal komentar.
+     */
+    public function close(): void
+    {
+        $this->show = false;
+
+        $this->reset(['projectId', 'body']);
+
+        $this->resetValidation();
+
+        $this->resetPage('commentsPage');
+
+        unset($this->comments);
+    }
+};
+?>
+
+<div>
+    @if ($show)
+
+        {{-- Modal Backdrop --}}
+        <div wire:keydown.escape.window="close" wire:click.self="close"
+            class="fixed inset-0 z-[100] flex items-center justify-center
+                bg-gray-950/60 backdrop-blur-sm p-3 sm:p-6"
+            role="presentation">
+
+            {{-- Modal Container --}}
+            <section
+                class="relative flex flex-col w-full max-w-2xl
+                    max-h-[90vh] overflow-hidden
+                    bg-white dark:bg-gray-900
+                    border border-gray-200 dark:border-gray-800
+                    rounded-2xl shadow-2xl"
+                role="dialog" aria-modal="true" aria-labelledby="project-comments-title"
+                wire:key="comments-modal-{{ $projectId }}">
+
+                {{-- Header --}}
+                <div
+                    class="flex items-center justify-between gap-4
+                    px-5 py-4 sm:px-6
+                    border-b border-gray-200 dark:border-gray-800">
+
+                    <div class="min-w-0">
+                        <h2 id="project-comments-title" class="text-lg font-semibold text-gray-900 dark:text-white">
+                            Project Comments
+                        </h2>
+
+                        <p class="text-sm text-gray-500 dark:text-gray-400 mt-1">
+                            Share your opinion and discuss this project.
+                        </p>
+                    </div>
+
+                    <button type="button" wire:click="close"
+                        class="shrink-0 flex items-center justify-center
+                            size-9 rounded-lg
+                            text-gray-500 hover:text-gray-900
+                            hover:bg-gray-100
+                            dark:text-gray-400 dark:hover:text-white
+                            dark:hover:bg-gray-800 transition"
+                        aria-label="Close modal">
+                        <x-lucide-x class="w-5 h-5" />
+                    </button>
+
+                </div>
+
+                {{-- Comment List --}}
+                <div class="flex-1 min-h-0 overflow-y-auto px-5 py-5 sm:px-6">
+
+                    <div class="flex items-center justify-between mb-5">
+                        <h3 class="text-sm font-semibold text-gray-900 dark:text-white">
+                            Discussion
+                        </h3>
+
+                        <span class="text-xs text-gray-500 dark:text-gray-400">
+                            {{ number_format($this->comments->total()) }} comment(s)
+                        </span>
+                    </div>
+
+                    @forelse ($this->comments as $comment)
+                        <article wire:key="project-comment-{{ $comment->id }}"
+                            class="flex items-start gap-3 mb-6 last:mb-0">
+
+                            {{-- Avatar --}}
+                            <img src="{{ $comment->user->avatar ? asset($comment->user->avatar) : asset('images/default-avatar.png') }}"
+                                alt="{{ $comment->user->name }}"
+                                class="size-10 rounded-full object-cover
+                                    border border-gray-200 dark:border-gray-700 shrink-0">
+
+                            {{-- Comment Content --}}
+                            <div class="min-w-0 flex-1">
+
+                                <div class="flex flex-wrap items-center gap-x-2 gap-y-1">
+
+                                    <h4 class="text-sm font-semibold text-gray-900 dark:text-white">
+                                        {{ $comment->user->name }}
+                                    </h4>
+
+                                    <span class="text-xs text-gray-400 dark:text-gray-500"
+                                        title="{{ $comment->created_at->format('d M Y H:i') }}">
+                                        {{ $comment->created_at->diffForHumans() }}
+                                    </span>
+
+                                    {{-- Delete Own Comment --}}
+                                    @if ((int) $comment->user_id === (int) auth()->id())
+                                        <button type="button" wire:click="deleteComment({{ $comment->id }})"
+                                            wire:confirm="Apakah Anda yakin ingin menghapus komentar ini?"
+                                            wire:loading.attr="disabled"
+                                            wire:target="deleteComment({{ $comment->id }})"
+                                            class="inline-flex items-center gap-1
+                                                text-xs text-gray-400
+                                                hover:text-red-600 dark:hover:text-red-400
+                                                transition disabled:opacity-50">
+                                            <x-lucide-trash-2 class="w-3.5 h-3.5" />
+                                            Hapus
+                                        </button>
+                                    @endif
+
+                                </div>
+
+                                <p
+                                    class="text-sm leading-6
+                                    text-gray-700 dark:text-gray-300
+                                    break-words">
+                                    {{ $comment->body }}</p>
+
+                            </div>
+
+                        </article>
+
+                    @empty
+
+                        {{-- Empty State --}}
+                        <div
+                            class="flex flex-col items-center justify-center
+                            py-12 text-center">
+
+                            <div
+                                class="flex items-center justify-center
+                                size-16 rounded-2xl
+                                bg-gray-100 dark:bg-gray-800 mb-4">
+
+                                <x-lucide-message-circle class="w-8 h-8 text-gray-400" />
+
+                            </div>
+
+                            <h4 class="text-sm font-semibold text-gray-900 dark:text-white">
+                                No comments yet
+                            </h4>
+
+                            <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">
+                                Be the first person to comment.
+                            </p>
+
+                        </div>
+                    @endforelse
+
+                    {{-- Pagination --}}
+                    @if ($this->comments->hasPages())
+                        <div class="mt-6 pt-4 border-t border-gray-200 dark:border-gray-800">
+                            {{ $this->comments->links() }}
+                        </div>
+                    @endif
+
+                </div>
+
+                {{-- Comment Form --}}
+                <div
+                    class="shrink-0 border-t border-gray-200 dark:border-gray-800
+                    bg-gray-50 dark:bg-gray-900/80 px-5 py-4 sm:px-6">
+
+                    @auth
+
+                        <form wire:submit="addComment">
+
+                            <label for="project-comment-body"
+                                class="block text-sm font-semibold
+                                    text-gray-900 dark:text-white mb-2">
+                                Write a comment
+                            </label>
+
+                            <textarea id="project-comment-body" wire:model="body" rows="3" maxlength="2000"
+                                placeholder="Share your thoughts about this project..."
+                                class="block w-full resize-none rounded-xl
+                                    border border-gray-300 dark:border-gray-700
+                                    bg-white dark:bg-gray-950
+                                    px-4 py-3 text-sm
+                                    text-gray-900 dark:text-white
+                                    placeholder:text-gray-400
+                                    focus:border-blue-500 focus:ring-2
+                                    focus:ring-blue-500/20
+                                    transition"></textarea>
+
+                            @error('body')
+                                <p class="mt-1.5 text-xs text-red-600 dark:text-red-400">
+                                    {{ $message }}
+                                </p>
+                            @enderror
+
+                            <div class="flex items-center justify-between gap-3 mt-3">
+
+                                <span class="text-xs text-gray-400">
+                                    Maximum 2,000 characters
+                                </span>
+
+                                <button type="submit" wire:loading.attr="disabled" wire:target="addComment"
+                                    class="inline-flex items-center justify-center
+                                        gap-2 rounded-xl bg-blue-600
+                                        px-4 py-2.5 text-sm font-semibold
+                                        text-white hover:bg-blue-700
+                                        focus:outline-none focus:ring-4
+                                        focus:ring-blue-300
+                                        dark:focus:ring-blue-800
+                                        transition disabled:opacity-50
+                                        disabled:cursor-wait">
+
+                                    <span wire:loading.remove wire:target="addComment">
+                                        <x-lucide-send class="w-4 h-4" />
+                                    </span>
+
+                                    <span wire:loading wire:target="addComment">
+                                        <x-lucide-loader-circle class="w-4 h-4 animate-spin" />
+                                    </span>
+
+                                    <span wire:loading.remove wire:target="addComment">
+                                        Send Comment
+                                    </span>
+
+                                    <span wire:loading wire:target="addComment">
+                                        Sending...
+                                    </span>
+
+                                </button>
+
+                            </div>
+
+                        </form>
+                    @else
+                        <div
+                            class="flex flex-col sm:flex-row sm:items-center
+                            justify-between gap-3">
+
+                            <div>
+                                <p class="text-sm font-semibold text-gray-900 dark:text-white">
+                                    Want to join the discussion?
+                                </p>
+
+                                <p class="text-xs text-gray-500 dark:text-gray-400 mt-1">
+                                    Please log in to add a comment.
+                                </p>
+                            </div>
+
+                            <a href="{{ route('login') }}"
+                                class="inline-flex items-center justify-center gap-2
+                                    rounded-xl bg-blue-600 px-4 py-2.5
+                                    text-sm font-semibold text-white
+                                    hover:bg-blue-700 transition">
+                                <x-lucide-log-in class="w-4 h-4" />
+                                Sign in
+                            </a>
+
+                        </div>
+
+                    @endauth
+
+                </div>
+
+            </section>
+
+        </div>
+
+    @endif
+</div>

@@ -4,6 +4,7 @@ use App\Models\User;
 use Livewire\Component;
 use App\Models\Project;
 use App\Services\IdEncoder;
+use Livewire\Attributes\On;
 use Illuminate\Support\Str;
 use Livewire\Attributes\Computed;
 use Illuminate\Support\Collection;
@@ -78,22 +79,48 @@ new class extends Component {
     }
 
     /**
+     * Membuka modal komentar.
+     */
+    public function openComments(int $projectId): void
+    {
+        $this->dispatch('open-project-comments', projectId: $projectId);
+    }
+
+    /**
+     * Memperbarui tampilan counter komentar.
+     */
+    #[On('project-comments-updated')]
+    public function refreshProjectComments(int $projectId): void
+    {
+        unset($this->showcaseProjects);
+    }
+
+    /**
      * Mengambil proyek berdasarkan batch.
      *
      * Data proyek disimpan dalam cache selama 10 menit.
      * Status like dan jumlah like diambil secara dinamis
      * agar tidak tercampur antar pengguna.
      */
+
+    /**
+     * Mengambil proyek berdasarkan batch.
+     *
+     * Data proyek dan user disimpan dalam cache selama 10 menit.
+     * Counter likes/comments dan status is_liked selalu diambil
+     * secara dinamis dari database.
+     */
     private function getCachedShowcasePage(int $page): array
     {
-        // v3: cache tidak lagi menyimpan status is_liked.
         $versionKey = 'showcase:public:v3:version';
 
         $version = Cache::remember($versionKey, now()->addYear(), fn() => (string) Str::uuid());
 
         $cacheKey = "showcase:public:v3:{$version}:page:{$page}";
 
-        // Cache hanya menyimpan atribut proyek dan user.
+        /*
+         * Cache data statis proyek dan user.
+         */
         $cachedData = Cache::remember($cacheKey, now()->addMinutes(10), function () use ($page) {
             $projects = Project::query()
                 ->with(['user:id,name,avatar'])
@@ -108,12 +135,12 @@ new class extends Component {
 
             $projects = $projects
                 ->take($this->perPage)
-                ->map(function (Project $project) {
-                    return [
+                ->map(
+                    fn(Project $project) => [
                         'attributes' => $project->getAttributes(),
                         'user' => $project->user?->getAttributes(),
-                    ];
-                })
+                    ],
+                )
                 ->values()
                 ->all();
 
@@ -126,17 +153,13 @@ new class extends Component {
         /*
          * Ambil ID proyek dari cache.
          */
-        $projectIds = collect($cachedData['projects'])->pluck('attributes.id')->filter()->values();
+        $projectIds = collect($cachedData['projects'])->map(fn(array $item) => $item['attributes']['id'] ?? null)->filter()->values();
 
-        /*
-         * Ambil jumlah like dan status like terbaru.
-         *
-         * Query ini berada DI LUAR Cache::remember().
-         * Dengan demikian, status like tidak akan
-         * tercampur antar pengguna.
-         */
         $dynamicData = collect();
 
+        /*
+         * Ambil counter dan status like terbaru.
+         */
         if ($projectIds->isNotEmpty()) {
             $dynamicData = Project::query()
                 ->whereIn('id', $projectIds)
@@ -146,12 +169,12 @@ new class extends Component {
                         $query->where('users.id', auth()->id() ?? 0);
                     },
                 ])
-                ->get(['id', 'likes'])
+                ->get(['id', 'likes', 'comments'])
                 ->keyBy('id');
         }
 
         /*
-         * Rekonstruksi cache menjadi model Eloquent.
+         * Rekonstruksi model Eloquent.
          */
         $projects = collect($cachedData['projects'])
             ->map(function (array $item) use ($dynamicData) {
@@ -159,18 +182,18 @@ new class extends Component {
 
                 $projectId = (int) $attributes['id'];
 
-                // Ambil data dinamis.
                 $dynamic = $dynamicData->get($projectId);
 
-                // Abaikan proyek yang sudah dihapus
-                // atau tidak lagi public.
+                // Abaikan proyek yang sudah dihapus atau tidak public.
                 if (!$dynamic) {
                     return null;
                 }
 
                 $project = new Project()->newFromBuilder($attributes);
 
-                // Rekonstruksi relasi user.
+                /*
+                 * Rekonstruksi relasi user.
+                 */
                 if ($item['user']) {
                     $user = new User()->newFromBuilder($item['user']);
 
@@ -179,13 +202,16 @@ new class extends Component {
                     $project->setRelation('user', null);
                 }
 
-                // Gunakan counter terbaru dari database.
+                /*
+                 * Perbarui data dinamis.
+                 */
                 $project->setAttribute('likes', $dynamic->likes);
-
-                // Status like khusus pengguna saat ini.
+                $project->setAttribute('comments', $dynamic->comments);
                 $project->setAttribute('is_liked', (bool) $dynamic->is_liked);
 
-                // Buat URL preview.
+                /*
+                 * Buat URL preview.
+                 */
                 $encodedUserId = app(IdEncoder::class)->encode($project->user_id);
 
                 $project->setAttribute(
@@ -309,16 +335,6 @@ new class extends Component {
         // Bersihkan computed property agar status dan counter
         // diambil kembali dari database pada render berikutnya.
         unset($this->showcaseProjects);
-    }
-
-    /**
-     * Membuka modal comment.
-     */
-    public function openComments(int $projectId): void
-    {
-        $this->selectedProjectId = $projectId;
-
-        $this->dispatch('open-comments-modal');
     }
 };
 ?>
@@ -591,8 +607,6 @@ new class extends Component {
                             </div>
                         </div>
 
-
-
                         {{-- Project Information Panel --}}
                         <div class="shrink-0 bg-neutral-primary-soft border-t border-default shadow-md">
                             <div class="max-w-7xl mx-auto px-4 sm:px-6 py-4">
@@ -687,13 +701,11 @@ new class extends Component {
                                                 @endauth
 
                                                 {{-- Comment Button --}}
-                                                <button type="button"
-                                                    @auth wire:click="openComments({{ $project->id }})"
-                                                    @else onclick="window.location.href='{{ route('login') }}'" @endauth
+                                                <button type="button" wire:click="openComments({{ $project->id }})"
                                                     class="group inline-flex items-center gap-1.5 px-2.5 py-1.5
-                                                                    text-xs font-semibold text-body rounded-lg border border-default
-                                                                    hover:text-brand hover:bg-brand/5 hover:border-brand/30
-                                                                    transition-all duration-200">
+                                                        text-xs font-semibold text-body rounded-lg border border-default
+                                                        hover:text-brand hover:bg-brand/5 hover:border-brand/30
+                                                        transition-all duration-200">
 
                                                     <x-lucide-message-circle
                                                         class="w-4 h-4 transition-transform duration-200 group-hover:scale-110" />
@@ -749,8 +761,10 @@ new class extends Component {
 
                     </section>
                 @endforeach
-
             </div>
+
+            {{-- Modal comments --}}
+            <livewire:pages::showcase.comments />
 
         @endif
 

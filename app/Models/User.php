@@ -46,4 +46,9 @@ class User extends Authenticatable
             'project_id'
         )->withTimestamps();
     }
+
+    public function projectComments(): HasMany
+    {
+        return $this->hasMany(ProjectComment::class);
+    }
 }
