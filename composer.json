@@ -15,6 +15,7 @@
         "laravel/tinker": "^3.0",
         "livewire/livewire": "^4.4",
         "mallardduck/blade-lucide-icons": "^2.0",
+        "predis/predis": "^3.8",
         "sqids/sqids": "^0.5.0"
     },
     "require-dev": {
