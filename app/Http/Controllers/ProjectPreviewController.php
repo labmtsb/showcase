@@ -4,9 +4,9 @@ namespace App\Http\Controllers;
 
 use App\Models\Project;
 use App\Models\User;
-use App\Services\IdEncoder;
+use App\Services\IdEncoderService;
 use App\Services\ProjectAccessService;
-use App\Services\ProjectFileStreamer;
+use App\Services\ProjectFileStreamerService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Storage;
 use Symfony\Component\HttpFoundation\StreamedResponse;
@@ -15,12 +15,12 @@ class ProjectPreviewController extends Controller
 {
     public function __construct(
         protected ProjectAccessService $accessService,
-        protected ProjectFileStreamer $fileStreamer
+        protected ProjectFileStreamerService $fileStreamer
     ) {}
 
     public function show(Request $request, string $user, string $project, ?string $path = null): StreamedResponse
     {
-        $user = app(IdEncoder::class)->decode($user);
+        $user = app(IdEncoderService::class)->decode($user);
 
         abort_if(! $user, 403);
 
@@ -36,11 +36,11 @@ class ProjectPreviewController extends Controller
         $isOwner = $authenticatedUser && (string) $authenticatedUser->id === (string) $owner->id;
 
         $hasShareToken = $project->share_token_hash
-        && $request->filled('key')
-        && hash_equals(
-            $project->share_token_hash,
-            hash('sha256', $request->query('key'))
-        );
+            && $request->filled('key')
+            && hash_equals(
+                $project->share_token_hash,
+                hash('sha256', $request->query('key'))
+            );
 
         $canAccess = match ($project->visibility) {
             'public' => true,
@@ -57,12 +57,12 @@ class ProjectPreviewController extends Controller
 
         abort_if(
             str_contains($decodedPath, "\0") ||
-            str_contains($decodedPath, '\\') ||
-            str_starts_with($decodedPath, '/') ||
-            collect(explode('/', $decodedPath))
-                ->contains(
-                    fn ($segment) => $segment === '..' || $segment === '.'
-                ),
+                str_contains($decodedPath, '\\') ||
+                str_starts_with($decodedPath, '/') ||
+                collect(explode('/', $decodedPath))
+                    ->contains(
+                        fn ($segment) => $segment === '..' || $segment === '.'
+                    ),
             404
         );
 
@@ -142,7 +142,7 @@ class ProjectPreviewController extends Controller
         ?string $path = null
     ): StreamedResponse {
 
-        $user = app(IdEncoder::class)->decode($user);
+        $user = app(IdEncoderService::class)->decode($user);
 
         // Find project owner.
         $owner = User::findOrFail($user);

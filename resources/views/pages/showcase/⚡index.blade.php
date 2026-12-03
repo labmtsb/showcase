@@ -3,9 +3,10 @@
 use App\Models\User;
 use Livewire\Component;
 use App\Models\Project;
-use App\Services\IdEncoder;
+use App\Services\IdEncoderService;
 use Livewire\Attributes\On;
 use Illuminate\Support\Str;
+use Livewire\Attributes\Url;
 use Livewire\Attributes\Computed;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
@@ -24,6 +25,9 @@ new class extends Component {
             'breadcrumb' => $this->breadcrumb,
         ]);
     }
+
+    #[Url(as: 'q', except: '')]
+    public string $search = '';
 
     /**
      * Jumlah batch yang sudah dimuat.
@@ -71,12 +75,27 @@ new class extends Component {
         $projects = collect();
 
         for ($page = 1; $page <= $this->loadedPages; $page++) {
-            $data = $this->getCachedShowcasePage($page);
+            $data = $this->getCachedShowcasePage($page, $this->search);
 
             $projects = $projects->concat($data['projects']);
         }
 
         return $projects->values();
+    }
+
+    /**
+     * Menangani perubahan kata kunci pencarian.
+     */
+    public function updatedSearch(): void
+    {
+        $this->loadedPages = 1;
+
+        $data = $this->getCachedShowcasePage(1, $this->search);
+
+        $this->loadedCount = $data['projects']->count();
+        $this->hasMoreProjects = $data['has_more'];
+
+        unset($this->showcaseProjects);
     }
 
     /**
@@ -99,23 +118,51 @@ new class extends Component {
     /**
      * Mengambil proyek berdasarkan batch.
      *
-     * Data proyek dan user disimpan dalam cache selama 10 menit.
+     * Mode normal:
+     * - Data statis proyek dan user disimpan dalam cache.
+     *
+     * Mode pencarian:
+     * - Data diambil langsung dari MySQL.
+     * - Tidak menggunakan cache batch Showcase.
+     *
      * Counter likes/comments dan status is_liked selalu diambil
      * secara dinamis dari database.
      */
-    private function getCachedShowcasePage(int $page): array
+    private function getCachedShowcasePage(int $page, ?string $search = null): array
     {
         $showcaseCache = app(ShowcaseCacheService::class);
 
-        $cacheKey = $showcaseCache->pageCacheKey($page);
+        $search = trim((string) $search);
 
         /*
-         * Cache data statis proyek dan user.
+         * Query pengambilan proyek.
          */
-        $cachedData = Cache::remember($cacheKey, now()->addMinutes($showcaseCache->cacheTtl()), function () use ($page) {
-            $projects = Project::query()
+        $fetchProjects = function () use ($page, $search) {
+            $query = Project::query()
                 ->with(['user:id,name,avatar'])
-                ->where('visibility', 'public')
+                ->where('visibility', 'public');
+
+            /*
+             * Filter pencarian.
+             */
+            if ($search !== '') {
+                $query->where(function ($query) use ($search) {
+                    // Pencarian berdasarkan nama proyek.
+                    $query
+                        ->where('project_name', 'like', "%{$search}%")
+
+                        // Pencarian berdasarkan nama pemilik proyek.
+                        ->orWhereHas('user', function ($userQuery) use ($search) {
+                            $userQuery->where('name', 'like', "%{$search}%");
+                        });
+                });
+            }
+
+            /*
+             * Ambil satu batch + satu data tambahan
+             * untuk mengetahui apakah masih ada halaman berikutnya.
+             */
+            $projects = $query
                 ->orderByDesc('created_at')
                 ->orderByDesc('id')
                 ->offset(($page - 1) * $this->perPage)
@@ -124,6 +171,10 @@ new class extends Component {
 
             $hasMore = $projects->count() > $this->perPage;
 
+            /*
+             * Ambil maksimal sejumlah proyek per batch.
+             * Simpan hanya atribut proyek dan user.
+             */
             $projects = $projects
                 ->take($this->perPage)
                 ->map(
@@ -139,10 +190,24 @@ new class extends Component {
                 'projects' => $projects,
                 'has_more' => $hasMore,
             ];
-        });
+        };
 
         /*
-         * Ambil ID proyek dari cache.
+         * Ambil data statis dari cache jika tidak sedang mencari.
+         */
+        if ($search === '') {
+            $cacheKey = $showcaseCache->pageCacheKey($page);
+
+            $cachedData = Cache::remember($cacheKey, now()->addMinutes($showcaseCache->cacheTtl()), $fetchProjects);
+        } else {
+            /*
+             * Pencarian selalu mengambil data terbaru dari MySQL.
+             */
+            $cachedData = $fetchProjects();
+        }
+
+        /*
+         * Ambil ID proyek dari hasil query/cache.
          */
         $projectIds = collect($cachedData['projects'])->map(fn(array $item) => $item['attributes']['id'] ?? null)->filter()->values();
 
@@ -175,11 +240,17 @@ new class extends Component {
 
                 $dynamic = $dynamicData->get($projectId);
 
-                // Abaikan proyek yang sudah dihapus atau tidak public.
+                /*
+                 * Abaikan proyek yang sudah dihapus
+                 * atau tidak lagi berstatus public.
+                 */
                 if (!$dynamic) {
                     return null;
                 }
 
+                /*
+                 * Rekonstruksi model Project.
+                 */
                 $project = new Project()->newFromBuilder($attributes);
 
                 /*
@@ -203,7 +274,7 @@ new class extends Component {
                 /*
                  * Buat URL preview.
                  */
-                $encodedUserId = app(IdEncoder::class)->encode($project->user_id);
+                $encodedUserId = app(IdEncoderService::class)->encode($project->user_id);
 
                 $project->setAttribute(
                     'preview_url',
@@ -239,7 +310,7 @@ new class extends Component {
         try {
             $nextPage = $this->loadedPages + 1;
 
-            $data = $this->getCachedShowcasePage($nextPage);
+            $data = $this->getCachedShowcasePage($nextPage, $this->search);
 
             // Tidak ada data lagi.
             if ($data['projects']->isEmpty()) {
@@ -413,36 +484,62 @@ new class extends Component {
 
     {{-- Showcase Header --}}
     <header
-        class="relative z-30 h-16 px-4 sm:px-6 flex items-center justify-between
-           border-b border-default
-           bg-neutral-primary-soft/90 backdrop-blur-md">
+        class="relative z-30 h-16 px-4 sm:px-6 flex items-center justify-between gap-3
+           border-b border-default bg-neutral-primary-soft/90 backdrop-blur-md">
 
-        <a href="{{ route('showcase') }}" wire:navigate class="flex items-center gap-3">
-            <div class="flex items-center justify-center w-9 h-9 bg-brand rounded-lg">
+        {{-- Logo --}}
+        <a href="{{ route('showcase') }}" wire:navigate class="flex items-center gap-3 shrink-0">
+            <div class="flex items-center justify-center w-9 h-9 bg-brand rounded-md">
                 <x-lucide-layers class="w-5 h-5 text-white" />
-            </div>
-
-            <div>
-                <h1 class="text-sm font-bold tracking-wider text-heading">
-                    SHOWCASE
-                </h1>
-
-                <p class="text-[10px] text-body">
-                    Explore creative projects
-                </p>
             </div>
         </a>
 
-        <div class="flex items-center gap-3">
+        {{-- Project Search --}}
+        <div class="relative flex-1 max-w-xl">
+            <div class="absolute inset-y-0 start-0 flex items-center ps-3 pointer-events-none">
+                <x-lucide-search class="w-4 h-4 text-body" />
+            </div>
+
+            <input type="search" wire:model.live.debounce.400ms="search" placeholder="Search projects..."
+                autocomplete="off"
+                class="block w-full h-10 ps-10 pe-10 text-sm
+               text-heading bg-neutral-primary
+               border border-default rounded-xl
+               placeholder:text-body
+               focus:ring-2 focus:ring-brand-medium
+               focus:border-brand transition" />
+
+            @if ($search !== '')
+                <button type="button" wire:click="$set('search', '')"
+                    class="absolute inset-y-0 end-0 flex items-center pe-3
+                   text-body hover:text-heading"
+                    aria-label="Clear search">
+                    <x-lucide-x class="w-4 h-4" />
+                </button>
+            @endif
+        </div>
+
+        {{-- Header Actions --}}
+        <div class="flex items-center gap-3 shrink-0">
+
+            {{-- Public Gallery Status --}}
+            <span class="hidden sm:inline-flex items-center gap-2 text-xs text-body">
+                <span class="w-2 h-2 rounded-full bg-green-500"></span>
+                Public Gallery
+            </span>
+
+            {{-- Project Count --}}
+            <span
+                class="px-3 py-1.5 text-xs font-medium rounded-full bg-neutral-tertiary text-heading border border-default">
+                {{ $loadedCount }} {{ $search !== '' ? 'Results' : 'Projects' }}
+            </span>
 
             {{-- Fullscreen Button --}}
             <button type="button" @click="toggleFullscreen()"
                 class="inline-flex items-center justify-center gap-2
-                        h-9 px-3 rounded-lg
-                        text-sm font-medium text-body
-                        bg-neutral-tertiary border border-default
-                        hover:bg-neutral-secondary
-                        transition"
+                   h-9 px-3 rounded-lg text-sm font-medium text-body
+                   bg-neutral-tertiary border border-default
+                   hover:bg-neutral-secondary transition"
                 :aria-label="isFullscreen ? 'Keluar dari fullscreen' : 'Masuk fullscreen'"
                 :title="isFullscreen ? 'Keluar dari fullscreen' : 'Fullscreen'">
                 <template x-if="!isFullscreen">
@@ -456,21 +553,10 @@ new class extends Component {
                 <span class="hidden sm:inline" x-text="isFullscreen ? 'Exit Fullscreen' : 'Fullscreen'"></span>
             </button>
 
-            {{-- Public Gallery Status --}}
-            <span class="hidden sm:inline-flex items-center gap-2 text-xs text-body">
-                <span class="w-2 h-2 rounded-full bg-green-500"></span>
-                Public Gallery
-            </span>
-
-            {{-- Project Count --}}
-            <span
-                class="px-3 py-1.5 text-xs font-medium rounded-full
-                     bg-neutral-tertiary text-heading border border-default">
-                {{ $projects->count() }} Projects
-            </span>
-
         </div>
+
     </header>
+
 
 
 
@@ -551,9 +637,11 @@ new class extends Component {
                                     <x-lucide-more-horizontal class="w-5 h-5 text-body shrink-0" />
                                 </div>
 
-                                {{-- Screen --}}
-                                <div class="relative flex-1 min-h-0 bg-white">
 
+                                {{-- Screen --}}
+                                <div class="relative flex-1 min-h-0 bg-white overflow-hidden">
+
+                                    {{-- Iframe --}}
                                     <iframe src="{{ $project->preview_url }}"
                                         title="Preview {{ $project->project_name }}"
                                         loading="{{ $index === 0 ? 'eager' : 'lazy' }}"
@@ -563,13 +651,10 @@ new class extends Component {
                                     {{-- Previous Button --}}
                                     <button type="button" @click="previous()" x-show="activeIndex > 0"
                                         x-transition.opacity
-                                        class="absolute left-4 top-1/2 -translate-y-1/2 z-10
-                                            flex items-center justify-center
-                                            w-11 h-11 rounded-full
-                                            bg-neutral-primary-soft/90
-                                            border border-default shadow-lg
-                                            text-heading hover:bg-neutral-tertiary
-                                            transition"
+                                        class="absolute left-4 top-1/2 -translate-y-1/2 z-20
+                                                flex items-center justify-center w-11 h-11 rounded-full
+                                                bg-neutral-primary-soft/90 border border-default shadow-lg
+                                                text-heading hover:bg-neutral-tertiary transition"
                                         aria-label="Proyek sebelumnya">
                                         <x-lucide-chevron-left class="w-6 h-6" />
                                     </button>
@@ -577,18 +662,16 @@ new class extends Component {
                                     {{-- Next Button --}}
                                     <button type="button" @click="next()" x-show="activeIndex < total - 1"
                                         x-transition.opacity
-                                        class="absolute right-4 top-1/2 -translate-y-1/2 z-10
-                                            flex items-center justify-center
-                                            w-11 h-11 rounded-full
-                                            bg-neutral-primary-soft/90
-                                            border border-default shadow-lg
-                                            text-heading hover:bg-neutral-tertiary
-                                            transition"
+                                        class="absolute right-4 top-1/2 -translate-y-1/2 z-20
+                                                flex items-center justify-center w-11 h-11 rounded-full
+                                                bg-neutral-primary-soft/90 border border-default shadow-lg
+                                                text-heading hover:bg-neutral-tertiary transition"
                                         aria-label="Proyek berikutnya">
                                         <x-lucide-chevron-right class="w-6 h-6" />
                                     </button>
 
                                 </div>
+
                             </div>
                         </div>
 
@@ -686,18 +769,42 @@ new class extends Component {
                                                 @endauth
 
                                                 {{-- Comment Button --}}
+
                                                 <button type="button" wire:click="openComments({{ $project->id }})"
-                                                    class="cursor-pointer group inline-flex items-center gap-1.5 px-2.5 py-1.5
-                                                        text-xs font-semibold text-body rounded-lg border border-default
-                                                        hover:text-brand hover:bg-brand/5 hover:border-brand/30
-                                                        transition-all duration-200">
+                                                    wire:loading.attr="disabled"
+                                                    wire:target="openComments({{ $project->id }})"
+                                                    class="group inline-flex items-center gap-1.5 px-2.5 py-1.5
+                                                            text-xs font-semibold text-body rounded-lg border border-default
+                                                            hover:text-brand hover:bg-brand/5 hover:border-brand/30
+                                                            transition-all duration-200
+                                                            disabled:opacity-60 disabled:cursor-wait">
 
-                                                    <x-lucide-message-circle
-                                                        class="w-4 h-4 transition-transform duration-200 group-hover:scale-110" />
+                                                    {{-- Normal State --}}
+                                                    <span wire:loading.remove
+                                                        wire:target="openComments({{ $project->id }})"
+                                                        class="inline-flex items-center gap-1.5">
 
-                                                    <span>{{ number_format($project->comments) }}</span>
-                                                    <span>Comments</span>
+                                                        <x-lucide-message-circle
+                                                            class="w-4 h-4 transition-transform duration-200 group-hover:scale-110" />
+
+                                                        <span>{{ number_format($project->comments) }}</span>
+                                                        <span>Comments</span>
+
+                                                    </span>
+
+                                                    {{-- Loading State --}}
+                                                    <span wire:loading.flex
+                                                        wire:target="openComments({{ $project->id }})"
+                                                        class="items-center gap-1.5">
+
+                                                        <x-lucide-loader-circle class="w-4 h-4 animate-spin" />
+
+                                                        <span>Loading...</span>
+
+                                                    </span>
+
                                                 </button>
+
 
                                             </div>
 

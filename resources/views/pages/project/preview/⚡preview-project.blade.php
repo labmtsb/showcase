@@ -2,7 +2,7 @@
 
 use Livewire\Component;
 use App\Models\Project;
-use App\Services\IdEncoder;
+use App\Services\IdEncoderService;
 
 new class extends Component {
     public string $title = 'Preview';
@@ -13,12 +13,12 @@ new class extends Component {
 
     public function mount($id)
     {
-        $id = app(IdEncoder::class)->decode($id);
+        $id = app(IdEncoderService::class)->decode($id);
 
         $this->project = Project::where('user_id', Auth::id())->findOrFail($id);
 
         $this->params = [
-            'user' => app(IdEncoder::class)->encode($this->project->user_id),
+            'user' => app(IdEncoderService::class)->encode($this->project->user_id),
             'project' => $this->project->slug . '/' . $this->project->entry_point,
         ];
     }

@@ -15,6 +15,12 @@ new class extends Component {
     #[Locked]
     public ?int $projectId = null;
 
+    #[Locked]
+    public ?int $projectOwnerId = null;
+
+    #[Locked]
+    public bool $loadingComments = false;
+
     public bool $show = false;
 
     public string $body = '';
@@ -31,15 +37,30 @@ new class extends Component {
     #[On('open-project-comments')]
     public function open(int $projectId): void
     {
-        $project = Project::query()->whereKey($projectId)->where('visibility', 'public')->firstOrFail();
+        $project = Project::query()->where('visibility', 'public')->findOrFail($projectId);
 
         $this->projectId = $project->id;
+        $this->projectOwnerId = $project->user_id;
 
         $this->body = '';
 
+        $this->resetValidation();
         $this->resetPage('commentsPage');
 
+        // Modal langsung ditampilkan dengan skeleton.
+        $this->loadingComments = true;
         $this->show = true;
+
+        unset($this->comments);
+    }
+
+    public function loadComments(): void
+    {
+        if (!$this->show || !$this->projectId) {
+            return;
+        }
+
+        $this->loadingComments = false;
 
         unset($this->comments);
     }
@@ -139,10 +160,14 @@ new class extends Component {
     {
         $this->show = false;
 
-        $this->reset(['projectId', 'body']);
+        $this->loadingComments = false;
+
+        $this->projectId = null;
+        $this->projectOwnerId = null;
+
+        $this->body = '';
 
         $this->resetValidation();
-
         $this->resetPage('commentsPage');
 
         unset($this->comments);
@@ -151,29 +176,29 @@ new class extends Component {
 ?>
 
 <div>
+
     @if ($show)
 
         {{-- Modal Backdrop --}}
         <div wire:keydown.escape.window="close" wire:click.self="close"
             class="fixed inset-0 z-[100] flex items-center justify-center
-                bg-gray-950/60 backdrop-blur-sm p-3 sm:p-6"
+            bg-gray-950/60 backdrop-blur-sm p-3 sm:p-6"
             role="presentation">
 
             {{-- Modal Container --}}
-            <section
+            <section wire:key="comments-modal-{{ $projectId }}"
                 class="relative flex flex-col w-full max-w-2xl
-                    max-h-[90vh] overflow-hidden
-                    bg-white dark:bg-gray-900
-                    border border-gray-200 dark:border-gray-800
-                    rounded-2xl shadow-2xl"
-                role="dialog" aria-modal="true" aria-labelledby="project-comments-title"
-                wire:key="comments-modal-{{ $projectId }}">
+                max-h-[90vh] overflow-hidden
+                bg-white dark:bg-gray-900
+                border border-gray-200 dark:border-gray-800
+                rounded-2xl shadow-2xl"
+                role="dialog" aria-modal="true" aria-labelledby="project-comments-title">
 
                 {{-- Header --}}
                 <div
                     class="flex items-center justify-between gap-4
-                    px-5 py-4 sm:px-6
-                    border-b border-gray-200 dark:border-gray-800">
+                px-5 py-4 sm:px-6
+                border-b border-gray-200 dark:border-gray-800">
 
                     <div class="min-w-0">
                         <h2 id="project-comments-title" class="text-lg font-semibold text-gray-900 dark:text-white">
@@ -187,255 +212,357 @@ new class extends Component {
 
                     <button type="button" wire:click="close"
                         class="shrink-0 flex items-center justify-center
-                            size-9 rounded-lg
-                            text-gray-500 hover:text-gray-900
-                            hover:bg-gray-100
-                            dark:text-gray-400 dark:hover:text-white
-                            dark:hover:bg-gray-800 transition"
+                        size-9 rounded-lg
+                        text-gray-500 hover:text-gray-900
+                        hover:bg-gray-100
+                        dark:text-gray-400 dark:hover:text-white
+                        dark:hover:bg-gray-800 transition"
                         aria-label="Close modal">
+
                         <x-lucide-x class="w-5 h-5" />
                     </button>
 
                 </div>
 
                 {{-- Comment List --}}
-                <div class="flex-1 min-h-0 overflow-y-auto px-5 py-5 sm:px-6">
+                <div wire:init="loadComments" class="flex-1 min-h-0 overflow-y-auto px-5 py-5 sm:px-6">
 
+                    {{-- Discussion Header --}}
                     <div class="flex items-center justify-between mb-5">
+
                         <h3 class="text-sm font-semibold text-gray-900 dark:text-white">
                             Discussion
                         </h3>
 
-                        <span class="text-xs text-gray-500 dark:text-gray-400">
-                            {{ number_format($this->comments->total()) }} comment(s)
-                        </span>
+                        @if (!$loadingComments)
+                            <span class="text-xs text-gray-500 dark:text-gray-400">
+                                {{ number_format($this->comments->total()) }} comment(s)
+                            </span>
+                        @else
+                            <span class="inline-flex items-center gap-2 text-xs text-gray-400">
+                                <x-lucide-loader-circle class="size-3.5 animate-spin" />
+                                Loading comments...
+                            </span>
+                        @endif
+
                     </div>
 
+                    @if ($loadingComments)
 
-                    @forelse ($this->comments as $comment)
-                        <article wire:key="project-comment-{{ $comment->id }}" class="mb-6 last:mb-0">
+                        {{-- SKELETON LOADING --}}
+                        <div class="space-y-6 animate-pulse">
 
-                            {{-- KOMENTAR UTAMA --}}
-                            <div class="flex items-start gap-3">
+                            @foreach (range(1, 4) as $item)
+                                <div class="flex items-start gap-3">
 
-                                {{-- Avatar --}}
-                                <img src="{{ $comment->user->avatar ? asset($comment->user->avatar) : asset('images/default-avatar.png') }}"
-                                    alt="{{ $comment->user->name }}"
-                                    class="size-10 rounded-full object-cover
-                    border border-gray-200 dark:border-gray-700 shrink-0">
-
-                                {{-- Comment Content --}}
-                                <div class="min-w-0 flex-1">
-
-                                    <div class="flex flex-wrap items-center gap-x-2 gap-y-1">
-
-                                        <h4 class="text-sm font-semibold text-gray-900 dark:text-white">
-                                            {{ $comment->user->name }}
-                                        </h4>
-
-                                        {{-- Admin Badge --}}
-                                        @if ($comment->user->role == 'admin')
-                                            <span
-                                                class="relative inline-flex items-center overflow-hidden rounded-full
-                            text-xs font-medium px-2 py-1
-                            text-green-800
-                            bg-gradient-to-r from-emerald-200 via-emerald-100 to-emerald-200
-                            bg-[length:200%_100%]
-                            animate-[gradient_4s_linear_infinite]
-                            shadow-[0_0_15px_rgba(16,185,129,.35)]
-                            hover:shadow-[0_0_25px_rgba(16,185,129,.60)]
-                            transition-all duration-300">
-
-                                                <span
-                                                    class="absolute inset-0 -translate-x-full
-                                bg-gradient-to-r from-transparent via-white/50 to-transparent
-                                animate-[shiny_2.5s_infinite]"></span>
-
-                                                <span class="relative z-10">admin</span>
-                                            </span>
-                                        @endif
-
-                                        {{-- Owner Badge --}}
-                                        @if ((int) $comment->user_id === (int) $this->project->user_id)
-                                            <span
-                                                class="inline-flex items-center gap-1 px-2 py-0.5
-                            rounded-full text-[10px] font-semibold
-                            text-blue-700 bg-blue-100
-                            dark:text-blue-300 dark:bg-blue-500/10">
-                                                <x-lucide-shield-check class="size-3" />
-                                                Owner
-                                            </span>
-                                        @endif
-
-                                        {{-- Timestamp --}}
-                                        <span class="text-xs text-gray-400 dark:text-gray-500"
-                                            title="{{ $comment->created_at->format('d M Y H:i') }}">
-                                            {{ $comment->created_at->diffForHumans() }}
-                                        </span>
-
-                                        {{-- Delete Own Comment --}}
-                                        @if ((int) $comment->user_id === (int) auth()->id())
-                                            <button type="button" wire:click="deleteComment({{ $comment->id }})"
-                                                wire:confirm="Apakah Anda yakin ingin menghapus komentar ini?"
-                                                wire:loading.attr="disabled"
-                                                wire:target="deleteComment({{ $comment->id }})"
-                                                class="inline-flex items-center gap-1
-                                text-xs text-gray-400
-                                hover:text-red-600 dark:hover:text-red-400
-                                transition disabled:opacity-50">
-
-                                                <x-lucide-trash-2 class="size-3.5" />
-                                                Delete
-                                            </button>
-                                        @endif
-
-                                    </div>
-
-                                    {{-- Comment Body --}}
-                                    <p
-                                        class="mt-1 text-sm leading-6
-                    text-gray-700 dark:text-gray-300
-                    whitespace-pre-line break-words">
-                                        {{ $comment->body }}
-                                    </p>
-
-                                </div>
-                            </div>
-
-
-                            {{-- DAFTAR BALASAN --}}
-                            @if ($comment->replies->isNotEmpty())
-                                <div class="relative ml-5 mt-4 pl-7 space-y-4">
-
-                                    {{-- Garis penghubung --}}
+                                    {{-- Avatar Skeleton --}}
                                     <div
-                                        class="absolute left-0 top-0 bottom-4
-                    border-l-2 border-gray-200 dark:border-gray-700">
+                                        class="size-10 rounded-full
+                                    bg-gray-200 dark:bg-gray-700 shrink-0">
                                     </div>
 
-                                    @foreach ($comment->replies as $reply)
-                                        <div wire:key="project-comment-reply-{{ $reply->id }}"
-                                            class="relative flex items-start gap-3">
+                                    <div class="flex-1 min-w-0 space-y-3">
 
-                                            {{-- Connector --}}
+                                        {{-- User Name --}}
+                                        <div class="flex items-center gap-2">
                                             <div
-                                                class="absolute -left-7 top-4 w-5 border-t-2 border-gray-200 dark:border-gray-700">
+                                                class="h-3.5 w-28 rounded
+                                            bg-gray-200 dark:bg-gray-700">
                                             </div>
 
-                                            {{-- Reply Avatar --}}
-                                            <img src="{{ $reply->user->avatar ? asset($reply->user->avatar) : asset('images/default-avatar.png') }}"
-                                                alt="{{ $reply->user->name }}"
-                                                class="size-8 rounded-full object-cover border border-gray-200 dark:border-gray-700 shrink-0">
-
-                                            {{-- Reply Content --}}
                                             <div
-                                                class="min-w-0 flex-1
-                                                        rounded-xl bg-gray-50 dark:bg-gray-800/70
-                                                        border border-gray-100 dark:border-gray-700/70
-                                                        p-3">
-
-                                                <div class="flex flex-wrap items-center gap-x-2 gap-y-1">
-
-                                                    <h5 class="text-xs font-semibold text-gray-900 dark:text-white">
-                                                        {{ $reply->user->name }}
-                                                    </h5>
-
-                                                    {{-- Admin Badge --}}
-                                                    @if ($reply->user->role == 'admin')
-                                                        <span
-                                                            class="px-1.5 py-0.5 rounded-full
-                                                                    text-[10px] font-medium
-                                                                    text-green-800 bg-green-100
-                                                                    dark:text-green-300 dark:bg-green-500/10">
-                                                            admin
-                                                        </span>
-                                                    @endif
-
-                                                    {{-- Owner Badge --}}
-                                                    @if ((int) $reply->user_id === (int) $this->project->user_id)
-                                                        <span
-                                                            class="inline-flex items-center gap-1
-                                                                    px-1.5 py-0.5 rounded-full
-                                                                    text-[10px] font-semibold
-                                                                    text-blue-700 bg-blue-100
-                                                                    dark:text-blue-300 dark:bg-blue-500/10">
-
-                                                            <x-lucide-shield-check class="size-3" />
-                                                            Owner
-                                                        </span>
-                                                    @endif
-
-                                                    {{-- Timestamp --}}
-                                                    <span class="text-[11px] text-gray-400 dark:text-gray-500"
-                                                        title="{{ $reply->created_at->format('d M Y H:i') }}">
-                                                        {{ $reply->created_at->diffForHumans() }}
-                                                    </span>
-
-                                                    {{-- Delete Own Reply --}}
-                                                    @if ((int) $reply->user_id === (int) auth()->id())
-                                                        <button type="button"
-                                                            wire:click="deleteComment({{ $reply->id }})"
-                                                            wire:confirm="Apakah Anda yakin ingin menghapus balasan ini?"
-                                                            wire:loading.attr="disabled"
-                                                            wire:target="deleteComment({{ $reply->id }})"
-                                                            class="inline-flex items-center gap-1
-                                                                    text-[11px] text-gray-400
-                                                                    hover:text-red-600 dark:hover:text-red-400
-                                                                    transition disabled:opacity-50">
-
-                                                            <x-lucide-trash-2 class="size-3" />
-                                                            Delete
-                                                        </button>
-                                                    @endif
-
-                                                </div>
-
-                                                {{-- Reply Body --}}
-                                                <p
-                                                    class="mt-1 text-sm leading-6
-                                                            text-gray-700 dark:text-gray-300
-                                                            whitespace-pre-line break-words">
-                                                    {{ $reply->body }}
-                                                </p>
-
+                                                class="h-3 w-16 rounded
+                                            bg-gray-100 dark:bg-gray-800">
                                             </div>
                                         </div>
-                                    @endforeach
+
+                                        {{-- Comment Body --}}
+                                        <div
+                                            class="h-3 w-full rounded
+                                        bg-gray-100 dark:bg-gray-800">
+                                        </div>
+
+                                        <div
+                                            class="h-3 w-4/5 rounded
+                                        bg-gray-100 dark:bg-gray-800">
+                                        </div>
+
+                                        {{-- Reply Skeleton --}}
+                                        @if ($item % 2 === 0)
+                                            <div
+                                                class="ml-4 pl-4
+                                            border-l-2 border-gray-200 dark:border-gray-700">
+
+                                                <div class="flex items-start gap-2">
+
+                                                    <div
+                                                        class="size-8 rounded-full
+                                                    bg-gray-200 dark:bg-gray-700 shrink-0">
+                                                    </div>
+
+                                                    <div class="flex-1 space-y-2">
+                                                        <div
+                                                            class="h-3 w-24 rounded
+                                                        bg-gray-200 dark:bg-gray-700">
+                                                        </div>
+
+                                                        <div
+                                                            class="h-3 w-full rounded
+                                                        bg-gray-100 dark:bg-gray-800">
+                                                        </div>
+                                                    </div>
+
+                                                </div>
+                                            </div>
+                                        @endif
+
+                                    </div>
                                 </div>
-                            @endif
+                            @endforeach
 
-                        </article>
+                        </div>
 
-                    @empty
+                        {{-- Loading Message --}}
+                        <div
+                            class="flex items-center justify-center gap-2
+                        mt-8 text-sm text-gray-400">
 
-                        {{-- EMPTY STATE --}}
-                        <div class="flex flex-col items-center justify-center py-12 text-center">
+                            <x-lucide-loader-circle class="size-4 animate-spin" />
 
+                            Preparing discussion...
+                        </div>
+                    @else
+                        {{-- COMMENT LIST --}}
+                        @forelse ($this->comments as $comment)
+                            <article wire:key="project-comment-{{ $comment->id }}" class="mb-6 last:mb-0">
+
+                                {{-- KOMENTAR UTAMA --}}
+                                <div class="flex items-start gap-3">
+
+                                    {{-- Avatar --}}
+                                    <img src="{{ $comment->user->avatar ? asset($comment->user->avatar) : asset('images/default-avatar.png') }}"
+                                        alt="{{ $comment->user->name }}"
+                                        class="size-10 rounded-full object-cover
+                                        border border-gray-200 dark:border-gray-700 shrink-0">
+
+                                    {{-- Comment Content --}}
+                                    <div class="min-w-0 flex-1">
+
+                                        <div class="flex flex-wrap items-center gap-x-2 gap-y-1">
+
+                                            <h4 class="text-sm font-semibold text-gray-900 dark:text-white">
+                                                {{ $comment->user->name }}
+                                            </h4>
+
+                                            {{-- Admin Badge --}}
+                                            @if ($comment->user->role == 'admin')
+                                                <span
+                                                    class="relative inline-flex items-center overflow-hidden rounded-full
+                                                text-xs font-medium px-2 py-1
+                                                text-green-800
+                                                bg-gradient-to-r from-emerald-200 via-emerald-100 to-emerald-200
+                                                bg-[length:200%_100%]
+                                                animate-[gradient_4s_linear_infinite]
+                                                shadow-[0_0_15px_rgba(16,185,129,.35)]
+                                                hover:shadow-[0_0_25px_rgba(16,185,129,.60)]
+                                                transition-all duration-300">
+
+                                                    <span
+                                                        class="absolute inset-0 -translate-x-full
+                                                    bg-gradient-to-r from-transparent via-white/50 to-transparent
+                                                    animate-[shiny_2.5s_infinite]">
+                                                    </span>
+
+                                                    <span class="relative z-10">
+                                                        admin
+                                                    </span>
+                                                </span>
+                                            @endif
+
+                                            {{-- Owner Badge --}}
+                                            @if ((int) $comment->user_id === (int) $projectOwnerId)
+                                                <span
+                                                    class="inline-flex items-center gap-1 px-2 py-0.5
+                                                rounded-full text-[10px] font-semibold
+                                                text-blue-700 bg-blue-100
+                                                dark:text-blue-300 dark:bg-blue-500/10">
+
+                                                    <x-lucide-shield-check class="size-3" />
+                                                    Owner
+                                                </span>
+                                            @endif
+
+                                            {{-- Timestamp --}}
+                                            <span class="text-xs text-gray-400 dark:text-gray-500"
+                                                title="{{ $comment->created_at->format('d M Y H:i') }}">
+
+                                                {{ $comment->created_at->diffForHumans() }}
+                                            </span>
+
+                                            {{-- Delete Own Comment --}}
+                                            @if ((int) $comment->user_id === (int) auth()->id())
+                                                <button type="button" wire:click="deleteComment({{ $comment->id }})"
+                                                    wire:confirm="Apakah Anda yakin ingin menghapus komentar ini?"
+                                                    wire:loading.attr="disabled"
+                                                    wire:target="deleteComment({{ $comment->id }})"
+                                                    class="inline-flex items-center gap-1
+                                                    text-xs text-gray-400
+                                                    hover:text-red-600 dark:hover:text-red-400
+                                                    transition disabled:opacity-50">
+
+                                                    <x-lucide-trash-2 class="size-3.5" />
+                                                    Delete
+                                                </button>
+                                            @endif
+
+                                        </div>
+
+                                        {{-- Comment Body --}}
+                                        <p class="text-sm leading-6 text-gray-700 dark:text-gray-300 break-words">
+                                            {{ $comment->body }}
+                                        </p>
+
+                                    </div>
+                                </div>
+
+                                {{-- DAFTAR BALASAN --}}
+                                @if ($comment->replies->isNotEmpty())
+                                    <div class="relative ml-5 mt-4 pl-7 space-y-4">
+
+                                        {{-- Garis Penghubung --}}
+                                        <div
+                                            class="absolute left-0 top-0 bottom-4
+                                        border-l-2 border-gray-200 dark:border-gray-700">
+                                        </div>
+
+                                        @foreach ($comment->replies as $reply)
+                                            <div wire:key="project-comment-reply-{{ $reply->id }}"
+                                                class="relative flex items-start gap-3">
+
+                                                {{-- Connector --}}
+                                                <div
+                                                    class="absolute -left-7 top-4
+                                                w-5 border-t-2 border-gray-200 dark:border-gray-700">
+                                                </div>
+
+                                                {{-- Reply Avatar --}}
+                                                <img src="{{ $reply->user->avatar ? asset($reply->user->avatar) : asset('images/default-avatar.png') }}"
+                                                    alt="{{ $reply->user->name }}"
+                                                    class="size-8 rounded-full object-cover
+                                                    border border-gray-200 dark:border-gray-700 shrink-0">
+
+                                                {{-- Reply Content --}}
+                                                <div
+                                                    class="min-w-0 flex-1
+                                                rounded-xl bg-gray-50 dark:bg-gray-800/70
+                                                border border-gray-100 dark:border-gray-700/70
+                                                p-3">
+
+                                                    <div class="flex flex-wrap items-center gap-x-2 gap-y-1">
+
+                                                        <h5 class="text-xs font-semibold text-gray-900 dark:text-white">
+                                                            {{ $reply->user->name }}
+                                                        </h5>
+
+                                                        {{-- Admin Badge --}}
+                                                        @if ($reply->user->role == 'admin')
+                                                            <span
+                                                                class="px-1.5 py-0.5 rounded-full
+                                                            text-[10px] font-medium
+                                                            text-green-800 bg-green-100
+                                                            dark:text-green-300 dark:bg-green-500/10">
+
+                                                                admin
+                                                            </span>
+                                                        @endif
+
+                                                        {{-- Owner Badge --}}
+                                                        @if ((int) $reply->user_id === (int) $projectOwnerId)
+                                                            <span
+                                                                class="inline-flex items-center gap-1
+                                                            px-1.5 py-0.5 rounded-full
+                                                            text-[10px] font-semibold
+                                                            text-blue-700 bg-blue-100
+                                                            dark:text-blue-300 dark:bg-blue-500/10">
+
+                                                                <x-lucide-shield-check class="size-3" />
+                                                                Owner
+                                                            </span>
+                                                        @endif
+
+                                                        {{-- Timestamp --}}
+                                                        <span class="text-[11px] text-gray-400 dark:text-gray-500"
+                                                            title="{{ $reply->created_at->format('d M Y H:i') }}">
+
+                                                            {{ $reply->created_at->diffForHumans() }}
+                                                        </span>
+
+                                                        {{-- Delete Own Reply --}}
+                                                        @if ((int) $reply->user_id === (int) auth()->id())
+                                                            <button type="button"
+                                                                wire:click="deleteComment({{ $reply->id }})"
+                                                                wire:confirm="Apakah Anda yakin ingin menghapus balasan ini?"
+                                                                wire:loading.attr="disabled"
+                                                                wire:target="deleteComment({{ $reply->id }})"
+                                                                class="inline-flex items-center gap-1
+                                                                text-[11px] text-gray-400
+                                                                hover:text-red-600 dark:hover:text-red-400
+                                                                transition disabled:opacity-50">
+
+                                                                <x-lucide-trash-2 class="size-3" />
+                                                                Delete
+                                                            </button>
+                                                        @endif
+
+                                                    </div>
+
+                                                    {{-- Reply Body --}}
+                                                    <p
+                                                        class="mt-1 text-sm leading-6 text-gray-700 dark:text-gray-300 break-words">
+                                                        {{ $reply->body }}
+                                                    </p>
+
+                                                </div>
+                                            </div>
+                                        @endforeach
+                                    </div>
+                                @endif
+
+                            </article>
+
+                        @empty
+
+                            {{-- EMPTY STATE --}}
                             <div
-                                class="flex items-center justify-center
-                                    size-16 rounded-2xl
-                                    bg-gray-100 dark:bg-gray-800 mb-4">
+                                class="flex flex-col items-center justify-center
+                            py-12 text-center">
 
-                                <x-lucide-message-circle class="w-8 h-8 text-gray-400" />
+                                <div
+                                    class="flex items-center justify-center
+                                size-16 rounded-2xl
+                                bg-gray-100 dark:bg-gray-800 mb-4">
+
+                                    <x-lucide-message-circle class="w-8 h-8 text-gray-400" />
+                                </div>
+
+                                <h4 class="text-sm font-semibold text-gray-900 dark:text-white">
+                                    No comments yet
+                                </h4>
+
+                                <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">
+                                    Be the first person to comment.
+                                </p>
+
                             </div>
+                        @endforelse
 
-                            <h4 class="text-sm font-semibold text-gray-900 dark:text-white">
-                                No comments yet
-                            </h4>
+                        {{-- Pagination --}}
+                        @if ($this->comments->hasPages())
+                            <div class="mt-6 pt-4 border-t border-gray-200 dark:border-gray-800">
+                                {{ $this->comments->links() }}
+                            </div>
+                        @endif
 
-                            <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">
-                                Be the first person to comment.
-                            </p>
-
-                        </div>
-                    @endforelse
-
-
-                    {{-- Pagination --}}
-                    @if ($this->comments->hasPages())
-                        <div class="mt-6 pt-4 border-t border-gray-200 dark:border-gray-800">
-                            {{ $this->comments->links() }}
-                        </div>
                     @endif
 
                 </div>
@@ -443,7 +570,7 @@ new class extends Component {
                 {{-- Comment Form --}}
                 <div
                     class="shrink-0 border-t border-gray-200 dark:border-gray-800
-                    bg-gray-50 dark:bg-gray-900/80 px-5 py-4 sm:px-6">
+                bg-gray-50 dark:bg-gray-900/80 px-5 py-4 sm:px-6">
 
                     @auth
 
@@ -451,21 +578,23 @@ new class extends Component {
 
                             <label for="project-comment-body"
                                 class="block text-sm font-semibold
-                                    text-gray-900 dark:text-white mb-2">
+                                text-gray-900 dark:text-white mb-2">
+
                                 Write a comment
                             </label>
 
                             <textarea id="project-comment-body" wire:model="body" rows="3" maxlength="2000"
                                 placeholder="Share your thoughts about this project..."
                                 class="block w-full resize-none rounded-xl
-                                    border border-gray-300 dark:border-gray-700
-                                    bg-white dark:bg-gray-950
-                                    px-4 py-3 text-sm
-                                    text-gray-900 dark:text-white
-                                    placeholder:text-gray-400
-                                    focus:border-blue-500 focus:ring-2
-                                    focus:ring-blue-500/20
-                                    transition"></textarea>
+                                border border-gray-300 dark:border-gray-700
+                                bg-white dark:bg-gray-950
+                                px-4 py-3 text-sm
+                                text-gray-900 dark:text-white
+                                placeholder:text-gray-400
+                                focus:border-blue-500 focus:ring-2
+                                focus:ring-blue-500/20
+                                transition">
+                        </textarea>
 
                             @error('body')
                                 <p class="mt-1.5 text-xs text-red-600 dark:text-red-400">
@@ -481,14 +610,14 @@ new class extends Component {
 
                                 <button type="submit" wire:loading.attr="disabled" wire:target="addComment"
                                     class="inline-flex items-center justify-center
-                                        gap-2 rounded-xl bg-blue-600
-                                        px-4 py-2.5 text-sm font-semibold
-                                        text-white hover:bg-blue-700
-                                        focus:outline-none focus:ring-4
-                                        focus:ring-blue-300
-                                        dark:focus:ring-blue-800
-                                        transition disabled:opacity-50
-                                        disabled:cursor-wait">
+                                    gap-2 rounded-xl bg-blue-600
+                                    px-4 py-2.5 text-sm font-semibold
+                                    text-white hover:bg-blue-700
+                                    focus:outline-none focus:ring-4
+                                    focus:ring-blue-300
+                                    dark:focus:ring-blue-800
+                                    transition disabled:opacity-50
+                                    disabled:cursor-wait">
 
                                     <span wire:loading.remove wire:target="addComment">
                                         <x-lucide-send class="w-4 h-4" />
@@ -514,7 +643,7 @@ new class extends Component {
                     @else
                         <div
                             class="flex flex-col sm:flex-row sm:items-center
-                            justify-between gap-3">
+                        justify-between gap-3">
 
                             <div>
                                 <p class="text-sm font-semibold text-gray-900 dark:text-white">
@@ -528,9 +657,10 @@ new class extends Component {
 
                             <a href="{{ route('login') }}"
                                 class="inline-flex items-center justify-center gap-2
-                                    rounded-xl bg-blue-600 px-4 py-2.5
-                                    text-sm font-semibold text-white
-                                    hover:bg-blue-700 transition">
+                                rounded-xl bg-blue-600 px-4 py-2.5
+                                text-sm font-semibold text-white
+                                hover:bg-blue-700 transition">
+
                                 <x-lucide-log-in class="w-4 h-4" />
                                 Sign in
                             </a>
@@ -546,6 +676,7 @@ new class extends Component {
         </div>
 
     @endif
+
 
     <style>
         @keyframes gradient {

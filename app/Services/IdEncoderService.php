@@ -5,7 +5,7 @@ namespace App\Services;
 use InvalidArgumentException;
 use Sqids\Sqids;
 
-class IdEncoder
+class IdEncoderService
 {
     private Sqids $sqids;
 

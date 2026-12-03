@@ -4,7 +4,7 @@ use Livewire\Component;
 use App\Models\Project;
 use Illuminate\Support\Str;
 use Illuminate\Validation\Rule;
-use App\Services\IdEncoder;
+use App\Services\IdEncoderService;
 use Livewire\Attributes\Locked;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
@@ -40,7 +40,7 @@ new class extends Component {
         $this->visibility = $this->project->visibility;
 
         $this->staticLink = route('project.preview', [
-            'user' => app(IdEncoder::class)->encode($this->project->user_id),
+            'user' => app(IdEncoderService::class)->encode($this->project->user_id),
             'project' => $this->project->slug . '/' . $this->project->entry_point,
         ]);
 
@@ -127,7 +127,7 @@ new class extends Component {
 
         $this->shareUrl = route('project.share', [
             'token' => $project->share_token,
-            'user' => app(IdEncoder::class)->encode($project->user_id),
+            'user' => app(IdEncoderService::class)->encode($project->user_id),
             'project' => $project->slug,
         ]);
     }
@@ -289,10 +289,10 @@ new class extends Component {
                 <div class="flex flex-col py-3">
                     <dt class="mb-1 text-body text-sm">Preview link</dt>
                     <dd class="text-md font-medium">
-                        <a href="{{ route('preview', ['id' => app(IdEncoder::class)->encode($project->id)]) }}"
+                        <a href="{{ route('preview', ['id' => app(IdEncoderService::class)->encode($project->id)]) }}"
                             target="_blank" class="text-brand underline flex">
                             <span class="truncate max-w-[70%]">
-                                {{ route('preview', ['id' => app(IdEncoder::class)->encode($project->id)]) }}
+                                {{ route('preview', ['id' => app(IdEncoderService::class)->encode($project->id)]) }}
                             </span>
                             <x-lucide-square-arrow-up-right-exit class="w-3 h-3" />
                         </a>

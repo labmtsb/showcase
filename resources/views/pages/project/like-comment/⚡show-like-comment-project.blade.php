@@ -7,7 +7,7 @@ use Illuminate\Support\Facades\DB;
 use Livewire\Attributes\Computed;
 use Livewire\Attributes\Locked;
 use Livewire\Component;
-use App\Services\IdEncoder;
+use App\Services\IdEncoderService;
 
 new class extends Component {
     public string $title = 'Likes and Comments';
@@ -38,7 +38,7 @@ new class extends Component {
 
     public function mount($id)
     {
-        $id = app(IdEncoder::class)->decode($id);
+        $id = app(IdEncoderService::class)->decode($id);
 
         $this->project = Project::where('user_id', Auth::id())->findOrFail($id);
 
@@ -183,7 +183,7 @@ new class extends Component {
 
         unset($this->comments);
 
-        $this->dispatch('toast', variant: 'success', message: 'Balasan berhasil dikirim.');
+        $this->dispatch('toast', variant: 'success', message: 'Reply sent successfully.');
     }
 };
 ?>

@@ -2,7 +2,7 @@
 
 use Livewire\Component;
 use App\Models\Project;
-use App\Services\IdEncoder;
+use App\Services\IdEncoderService;
 
 new class extends Component {
     public string $title = 'Manage';
@@ -24,7 +24,7 @@ new class extends Component {
 
     public function mount($id)
     {
-        $id = app(IdEncoder::class)->decode($id);
+        $id = app(IdEncoderService::class)->decode($id);
 
         $this->project = Project::where('user_id', Auth::id())->findOrFail($id);
 

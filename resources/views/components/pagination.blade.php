@@ -1,5 +1,6 @@
 @if ($paginator->hasPages())
-    <nav role="navigation" aria-label="Pagination Navigation" class="flex items-center gap-1">
+    <nav role="navigation" aria-label="Pagination Navigation" wire:loading.class="opacity-50 pointer-events-none"
+        class="flex items-center gap-1">
 
         {{-- Previous --}}
         @if ($paginator->onFirstPage())

@@ -4,6 +4,8 @@ use Livewire\Component;
 use App\Models\Project;
 use Livewire\Attributes\On;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\Cache;
+use App\Services\DashboardCacheService;
 
 new class extends Component {
     public string $title = 'Home';
@@ -29,42 +31,65 @@ new class extends Component {
         $this->loadRecentProjects();
     }
 
-    public function loadStats()
+    public function loadStats(): void
     {
         $this->statsLoading = true;
 
-        $result = Project::query()
-            ->where('user_id', Auth::id())
-            ->selectRaw(
-                '
-                COUNT(*) as total_projects,
-                COALESCE(SUM(likes), 0) as total_likes,
-                COALESCE(SUM(comments), 0) as total_comments,
-                COALESCE(AVG(grade), 0) as average_grade
-            ',
-            )
-            ->first();
+        $userId = (int) Auth::id();
 
-        $this->stats = [
-            'projects' => $result->total_projects,
-            'likes' => $result->total_likes,
-            'comments' => $result->total_comments,
-            'grade' => round($result->average_grade, 1),
-        ];
+        $cache = app(DashboardCacheService::class);
+
+        $this->stats = Cache::remember($cache->statsKey($userId), now()->addMinutes($cache->statsTtl()), function () use ($userId) {
+            $result = Project::query()
+                ->where('user_id', $userId)
+                ->selectRaw(
+                    '
+                    COUNT(*) as total_projects,
+                    COALESCE(SUM(likes), 0) as total_likes,
+                    COALESCE(SUM(comments), 0) as total_comments,
+                    COALESCE(AVG(grade), 0) as average_grade
+                ',
+                )
+                ->first();
+
+            return [
+                'projects' => (int) $result->total_projects,
+                'likes' => (int) $result->total_likes,
+                'comments' => (int) $result->total_comments,
+                'grade' => round((float) $result->average_grade, 1),
+            ];
+        });
 
         $this->statsLoading = false;
     }
 
-    public function loadRecentProjects()
+    public function loadRecentProjects(): void
     {
-        $this->recentProjects = Project::query()->where('user_id', Auth::id())->latest('updated_at')->limit(3)->get();
+        $this->recentProjectsLoading = true;
+
+        $userId = (int) Auth::id();
+
+        $cache = app(DashboardCacheService::class);
+
+        $projectIds = Cache::remember($cache->recentProjectsKey($userId), now()->addMinutes($cache->recentProjectsTtl()), fn() => Project::query()->where('user_id', $userId)->latest('updated_at')->limit(3)->pluck('id')->all());
+
+        if (empty($projectIds)) {
+            $this->recentProjects = collect();
+        } else {
+            $projects = Project::query()->where('user_id', $userId)->whereIn('id', $projectIds)->get()->keyBy('id');
+
+            // Mempertahankan urutan project dari cache.
+            $this->recentProjects = collect($projectIds)->map(fn($id) => $projects->get($id))->filter()->values();
+        }
 
         $this->recentProjectsLoading = false;
     }
 
     #[On('projects-updated')]
-    public function refreshDashboard()
+    public function refreshDashboard(): void
     {
+        // Observer akan menangani invalidasi cache.
+        // Di sini cukup mengambil ulang data dari cache terbaru.
         $this->loadDashboard();
     }
 
@@ -145,7 +170,5 @@ new class extends Component {
     </div>
 
     <livewire:pages::project.create-project />
-
-
 
 </div>

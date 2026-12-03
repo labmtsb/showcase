@@ -1,4 +1,5 @@
 <?php
+
 namespace App\Services;
 
 use Illuminate\Support\Facades\Cache;
@@ -14,7 +15,7 @@ class ShowcaseCacheService
     /**
      * Cache version key
      */
-    private const VERSION_KEY = self::CACHE_PREFIX . ':version';
+    private const VERSION_KEY = self::CACHE_PREFIX.':version';
 
     /**
      * Durase cache halaman dalam menit
@@ -29,7 +30,7 @@ class ShowcaseCacheService
         return Cache::remember(
             self::VERSION_KEY,
             now()->addYear(),
-            fn() => (string) Str::uuid()
+            fn () => (string) Str::uuid()
         );
     }
 

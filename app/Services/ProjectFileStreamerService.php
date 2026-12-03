@@ -6,7 +6,7 @@ use App\Models\Project;
 use Illuminate\Support\Facades\Storage;
 use Symfony\Component\HttpFoundation\StreamedResponse;
 
-class ProjectFileStreamer
+class ProjectFileStreamerService
 {
     /**
      * Stream project file to browser.
