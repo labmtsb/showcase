@@ -1,7 +1,8 @@
 <?php
-
 namespace App\Providers;
 
+use App\Models\Project;
+use App\Observers\ProjectObserver;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Blade;
 use Illuminate\Support\ServiceProvider;
@@ -24,5 +25,7 @@ class AppServiceProvider extends ServiceProvider
         Blade::if('role', function (string $role) {
             return Auth::check() && Auth::user()->role === $role;
         });
+
+        Project::observe(ProjectObserver::class);
     }
 }

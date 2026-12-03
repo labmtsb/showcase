@@ -10,6 +10,7 @@ use Livewire\Attributes\Computed;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Cache;
+use App\Services\ShowcaseCacheService;
 
 new class extends Component {
     public string $title = 'Users';
@@ -98,30 +99,20 @@ new class extends Component {
     /**
      * Mengambil proyek berdasarkan batch.
      *
-     * Data proyek disimpan dalam cache selama 10 menit.
-     * Status like dan jumlah like diambil secara dinamis
-     * agar tidak tercampur antar pengguna.
-     */
-
-    /**
-     * Mengambil proyek berdasarkan batch.
-     *
      * Data proyek dan user disimpan dalam cache selama 10 menit.
      * Counter likes/comments dan status is_liked selalu diambil
      * secara dinamis dari database.
      */
     private function getCachedShowcasePage(int $page): array
     {
-        $versionKey = 'showcase:public:v3:version';
+        $showcaseCache = app(ShowcaseCacheService::class);
 
-        $version = Cache::remember($versionKey, now()->addYear(), fn() => (string) Str::uuid());
-
-        $cacheKey = "showcase:public:v3:{$version}:page:{$page}";
+        $cacheKey = $showcaseCache->pageCacheKey($page);
 
         /*
          * Cache data statis proyek dan user.
          */
-        $cachedData = Cache::remember($cacheKey, now()->addMinutes(10), function () use ($page) {
+        $cachedData = Cache::remember($cacheKey, now()->addMinutes($showcaseCache->cacheTtl()), function () use ($page) {
             $projects = Project::query()
                 ->with(['user:id,name,avatar'])
                 ->where('visibility', 'public')
@@ -281,15 +272,9 @@ new class extends Component {
      */
     public function invalidateShowcaseCache(): void
     {
-        Cache::put('showcase:public:v3:version', (string) Str::uuid(), now()->addYear());
+        app(ShowcaseCacheService::class)->invalidate();
 
         $this->loadedPages = 1;
-
-        $firstPage = $this->getCachedShowcasePage(1);
-
-        $this->loadedCount = $firstPage['projects']->count();
-
-        $this->hasMoreProjects = $firstPage['has_more'];
 
         unset($this->showcaseProjects);
     }
@@ -551,9 +536,9 @@ new class extends Component {
                                     <div class="flex-1 flex justify-center">
                                         <div
                                             class="w-full max-w-lg h-6 px-3 rounded-md
-                            flex items-center justify-center gap-2
-                            bg-neutral-secondary border border-default
-                            text-xs text-body truncate">
+                                                    flex items-center justify-center gap-2
+                                                    bg-neutral-secondary border border-default
+                                                    text-xs text-body truncate">
 
                                             <x-lucide-lock class="w-3 h-3 shrink-0" />
 
@@ -671,7 +656,7 @@ new class extends Component {
                                                         wire:target="toggleLike({{ $project->id }})"
                                                         aria-pressed="{{ $project->is_liked ? 'true' : 'false' }}"
                                                         aria-label="{{ $project->is_liked ? 'Batalkan suka' : 'Sukai proyek' }}"
-                                                        class="group inline-flex items-center gap-1.5 px-2.5 py-1.5
+                                                        class="cursor-pointer group inline-flex items-center gap-1.5 px-2.5 py-1.5
                                                             text-xs font-semibold rounded-lg border transition-all duration-200
                                                             disabled:opacity-50 disabled:cursor-wait
                                                             {{ $project->is_liked
@@ -702,7 +687,7 @@ new class extends Component {
 
                                                 {{-- Comment Button --}}
                                                 <button type="button" wire:click="openComments({{ $project->id }})"
-                                                    class="group inline-flex items-center gap-1.5 px-2.5 py-1.5
+                                                    class="cursor-pointer group inline-flex items-center gap-1.5 px-2.5 py-1.5
                                                         text-xs font-semibold text-body rounded-lg border border-default
                                                         hover:text-brand hover:bg-brand/5 hover:border-brand/30
                                                         transition-all duration-200">

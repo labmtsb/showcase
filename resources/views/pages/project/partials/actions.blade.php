@@ -6,6 +6,17 @@ use App\Services\IdEncoder;
 
 <div class="inline-flex rounded-base shadow-xs -space-x-px" role="group">
 
+    {{-- Likes and Comments --}}
+    <a href="{{ route('like.comment', ['id' => app(IdEncoder::class)->encode($project->id)]) }}" wire:navigate.hover
+        class="flex items-center gap-2 cursor-pointer me-2 text-white bg-gradient-to-br from-pink-500 to-orange-400 hover:bg-gradient-to-bl focus:ring-4 focus:outline-none focus:ring-pink-200 dark:focus:ring-pink-800 font-medium rounded-full text-sm px-3 py-2 text-center leading-5">
+        <x-lucide-heart class="w-4 h-4 transition-transform duration-200 group-hover:scale-110 fill-current" />
+        <span>{{ $project->likes }}</span>
+
+        <x-lucide-message-circle class="w-4 h-4 transition-transform duration-200 group-hover:scale-110 fill-current" />
+        <span>{{ $project->comments }}</span>
+    </a>
+
+
     {{-- View --}}
     <a href="{{ route('preview', ['id' => app(IdEncoder::class)->encode($project->id)]) }}" type="button"
         wire:navigate.hover
