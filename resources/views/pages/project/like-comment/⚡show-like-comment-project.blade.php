@@ -377,7 +377,7 @@ new class extends Component {
                                     </span>
                                 </div>
 
-                                <p class="text-sm text-gray-700 dark:text-gray-300 whitespace-pre-line break-words">
+                                <p class="text-sm text-gray-700 dark:text-gray-300 break-words">
                                     {{ $comment->body }}
                                 </p>
 
@@ -397,7 +397,7 @@ new class extends Component {
                         {{-- FORM BALASAN --}}
                         @if ($replyingTo === $comment->id)
                             <div class="ml-12 space-y-2">
-                                <textarea wire:model="replyBody" rows="3" maxlength="2000" placeholder="Tulis balasan..."
+                                <textarea wire:model="replyBody" rows="3" maxlength="2000" placeholder="Write a reply..."
                                     class="w-full rounded-xl border border-gray-200 dark:border-neutral-700 bg-transparent text-sm p-3 focus:ring-2 focus:ring-blue-500 dark:text-white"></textarea>
 
                                 @error('replyBody')
@@ -451,8 +451,7 @@ new class extends Component {
                                         @endif
                                     </div>
 
-                                    <p
-                                        class="text-sm text-gray-700 dark:text-gray-300 mt-1 whitespace-pre-line break-words">
+                                    <p class="text-sm text-gray-700 dark:text-gray-300 mt-1 break-words">
                                         {{ $reply->body }}
                                     </p>
 

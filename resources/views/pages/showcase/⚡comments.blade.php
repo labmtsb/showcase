@@ -25,6 +25,18 @@ new class extends Component {
 
     public string $body = '';
 
+    /**
+     * ID komentar parent yang sedang dibalas.
+     */
+    #[Locked]
+    public ?int $replyingToCommentId = null;
+
+    /**
+     * Nama pengguna pemilik komentar yang sedang dibalas.
+     */
+    #[Locked]
+    public ?string $replyingToName = null;
+
     #[Computed]
     public function project(): Project
     {
@@ -80,49 +92,57 @@ new class extends Component {
     }
 
     /**
-     * Menambahkan komentar baru.
+     * Menambahkan komentar atau balasan komentar.
      */
     public function addComment(): void
     {
         abort_unless(auth()->check(), 401);
 
         $validated = $this->validate([
-            'body' => ['required', 'string', 'max:2000'],
+            'body' => ['required', 'string', 'max:5000'],
         ]);
 
-        $body = trim($validated['body']);
+        /*
+         * Pastikan project masih tersedia.
+         */
+        $project = Project::query()->whereKey($this->projectId)->where('visibility', 'public')->firstOrFail();
 
-        if ($body === '') {
-            $this->addError('body', 'Komentar tidak boleh kosong.');
+        /*
+         * Validasi komentar parent jika sedang membalas.
+         */
+        $parentCommentId = null;
 
-            return;
+        if ($this->replyingToCommentId !== null) {
+            $parentComment = ProjectComment::query()->whereKey($this->replyingToCommentId)->where('project_id', $project->id)->whereNull('parent_id')->firstOrFail();
+
+            $parentCommentId = $parentComment->id;
         }
 
-        DB::transaction(function () use ($body) {
-            $project = Project::query()->whereKey($this->projectId)->where('visibility', 'public')->lockForUpdate()->firstOrFail();
+        /*
+         * Simpan komentar atau balasan.
+         */
+        $comment = new ProjectComment();
 
-            $project->comments()->create([
-                'user_id' => auth()->id(),
-                'body' => $body,
-            ]);
+        $comment->project_id = $project->id;
+        $comment->user_id = auth()->id();
+        $comment->parent_id = $parentCommentId;
+        $comment->body = trim($validated['body']);
 
-            $project->increment('comments');
-        });
+        $comment->save();
 
-        // Kosongkan form setelah berhasil.
+        /*
+         * Bersihkan input dan mode reply.
+         */
         $this->reset('body');
 
-        // Kembali ke halaman komentar pertama agar
-        // komentar terbaru langsung terlihat.
-        $this->resetPage('commentsPage');
+        $this->cancelReply();
 
-        // Ambil kembali data komentar terbaru.
+        /*
+         * Refresh daftar komentar dan counter.
+         */
         unset($this->comments);
 
-        // Perbarui counter pada halaman Showcase.
-        $this->dispatch('project-comments-updated', projectId: $this->projectId);
-
-        $this->dispatch('toast', variant: 'success', title: 'Berhasil!', message: 'Komentar berhasil ditambahkan.');
+        $this->dispatch('project-comments-updated', projectId: $project->id);
     }
 
     /**
@@ -150,7 +170,32 @@ new class extends Component {
 
         unset($this->comments);
 
-        $this->dispatch('toast', variant: 'success', message: 'Komentar berhasil dihapus.');
+        $this->dispatch('toast', variant: 'success', title: 'Success!', message: 'Comment successfully deleted.');
+    }
+
+    /**
+     * Mengaktifkan mode balas komentar.
+     */
+    public function startReply(int $commentId): void
+    {
+        abort_unless(auth()->check(), 401);
+
+        $comment = ProjectComment::query()->with('user:id,name')->where('id', $commentId)->where('project_id', $this->projectId)->whereNull('parent_id')->firstOrFail();
+
+        $this->replyingToCommentId = $comment->id;
+        $this->replyingToName = $comment->user->name;
+
+        // Fokus tetap pada kolom input yang sama.
+        $this->dispatch('focus-comment-input');
+    }
+
+    /**
+     * Membatalkan mode balas komentar.
+     */
+    public function cancelReply(): void
+    {
+        $this->replyingToCommentId = null;
+        $this->replyingToName = null;
     }
 
     /**
@@ -180,7 +225,11 @@ new class extends Component {
     @if ($show)
 
         {{-- Modal Backdrop --}}
-        <div wire:keydown.escape.window="close" wire:click.self="close"
+        <div x-data
+            x-on:focus-comment-input.window="$nextTick(() => {
+                document.getElementById('comment-input')?.focus();
+            })"
+            wire:keydown.escape.window="close" wire:click.self="close"
             class="fixed inset-0 z-[100] flex items-center justify-center
             bg-gray-950/60 backdrop-blur-sm p-3 sm:p-6"
             role="presentation">
@@ -197,8 +246,8 @@ new class extends Component {
                 {{-- Header --}}
                 <div
                     class="flex items-center justify-between gap-4
-                px-5 py-4 sm:px-6
-                border-b border-gray-200 dark:border-gray-800">
+                            px-5 py-4 sm:px-6
+                            border-b border-gray-200 dark:border-gray-800">
 
                     <div class="min-w-0">
                         <h2 id="project-comments-title" class="text-lg font-semibold text-gray-900 dark:text-white">
@@ -323,9 +372,7 @@ new class extends Component {
                         </div>
 
                         {{-- Loading Message --}}
-                        <div
-                            class="flex items-center justify-center gap-2
-                        mt-8 text-sm text-gray-400">
+                        <div class="flex items-center justify-center gap-2 mt-8 text-sm text-gray-400">
 
                             <x-lucide-loader-circle class="size-4 animate-spin" />
 
@@ -358,19 +405,19 @@ new class extends Component {
                                             @if ($comment->user->role == 'admin')
                                                 <span
                                                     class="relative inline-flex items-center overflow-hidden rounded-full
-                                                text-xs font-medium px-2 py-1
-                                                text-green-800
-                                                bg-gradient-to-r from-emerald-200 via-emerald-100 to-emerald-200
-                                                bg-[length:200%_100%]
-                                                animate-[gradient_4s_linear_infinite]
-                                                shadow-[0_0_15px_rgba(16,185,129,.35)]
-                                                hover:shadow-[0_0_25px_rgba(16,185,129,.60)]
-                                                transition-all duration-300">
+                                                            text-xs font-medium px-2 py-1
+                                                            text-green-800
+                                                            bg-gradient-to-r from-emerald-200 via-emerald-100 to-emerald-200
+                                                            bg-[length:200%_100%]
+                                                            animate-[gradient_4s_linear_infinite]
+                                                            shadow-[0_0_15px_rgba(16,185,129,.35)]
+                                                            hover:shadow-[0_0_25px_rgba(16,185,129,.60)]
+                                                            transition-all duration-300">
 
                                                     <span
                                                         class="absolute inset-0 -translate-x-full
-                                                    bg-gradient-to-r from-transparent via-white/50 to-transparent
-                                                    animate-[shiny_2.5s_infinite]">
+                                                                bg-gradient-to-r from-transparent via-white/50 to-transparent
+                                                                animate-[shiny_2.5s_infinite]">
                                                     </span>
 
                                                     <span class="relative z-10">
@@ -422,6 +469,15 @@ new class extends Component {
                                             {{ $comment->body }}
                                         </p>
 
+                                        {{-- Reply Button --}}
+                                        @auth
+                                            <button type="button" wire:click="startReply({{ $comment->id }})"
+                                                class="cursor-pointer inline-flex items-center gap-1 text-xs text-gray-400 hover:text-blue-600 dark:hover:text-blue-400 transition">
+                                                <x-lucide-reply class="size-3.5" />
+                                                Reply
+                                            </button>
+                                        @endauth
+
                                     </div>
                                 </div>
 
@@ -454,9 +510,9 @@ new class extends Component {
                                                 {{-- Reply Content --}}
                                                 <div
                                                     class="min-w-0 flex-1
-                                                rounded-xl bg-gray-50 dark:bg-gray-800/70
-                                                border border-gray-100 dark:border-gray-700/70
-                                                p-3">
+                                                            rounded-xl bg-gray-50 dark:bg-gray-800/70
+                                                            border border-gray-100 dark:border-gray-700/70
+                                                            p-3">
 
                                                     <div class="flex flex-wrap items-center gap-x-2 gap-y-1">
 
@@ -533,14 +589,12 @@ new class extends Component {
                         @empty
 
                             {{-- EMPTY STATE --}}
-                            <div
-                                class="flex flex-col items-center justify-center
-                            py-12 text-center">
+                            <div class="flex flex-col items-center justify-center py-12 text-center">
 
                                 <div
                                     class="flex items-center justify-center
-                                size-16 rounded-2xl
-                                bg-gray-100 dark:bg-gray-800 mb-4">
+                                            size-16 rounded-2xl
+                                            bg-gray-100 dark:bg-gray-800 mb-4">
 
                                     <x-lucide-message-circle class="w-8 h-8 text-gray-400" />
                                 </div>
@@ -569,8 +623,7 @@ new class extends Component {
 
                 {{-- Comment Form --}}
                 <div
-                    class="shrink-0 border-t border-gray-200 dark:border-gray-800
-                bg-gray-50 dark:bg-gray-900/80 px-5 py-4 sm:px-6">
+                    class="shrink-0 border-t border-gray-200 dark:border-gray-800 bg-gray-50 dark:bg-gray-900/80 px-5 py-4 sm:px-6">
 
                     @auth
 
@@ -582,6 +635,41 @@ new class extends Component {
 
                                 Write a comment
                             </label>
+
+                            {{-- Reply Indicator --}}
+                            @if ($replyingToCommentId)
+                                <div
+                                    class="flex items-center justify-between gap-3
+                                            px-3 py-2 mb-2
+                                            rounded-lg
+                                            bg-blue-50 dark:bg-blue-500/10
+                                            border border-blue-100 dark:border-blue-500/20">
+
+                                    <div class="flex items-center gap-2 min-w-0">
+                                        <x-lucide-reply class="size-4 text-blue-600 dark:text-blue-400 shrink-0" />
+
+                                        <div class="min-w-0">
+                                            <p class="text-xs text-gray-500 dark:text-gray-400">
+                                                Replying to
+                                            </p>
+
+                                            <p class="text-sm font-semibold text-blue-700 dark:text-blue-300 truncate">
+                                                {{ $replyingToName }}
+                                            </p>
+                                        </div>
+                                    </div>
+
+                                    <button type="button" wire:click="cancelReply"
+                                        class="p-1.5 rounded-lg
+                                                text-gray-400 hover:text-red-500
+                                                hover:bg-red-50 dark:hover:bg-red-500/10
+                                                transition"
+                                        aria-label="Cancel reply">
+
+                                        <x-lucide-x class="size-4" />
+                                    </button>
+                                </div>
+                            @endif
 
                             <textarea id="project-comment-body" wire:model="body" rows="3" maxlength="2000"
                                 placeholder="Share your thoughts about this project..."
@@ -610,14 +698,14 @@ new class extends Component {
 
                                 <button type="submit" wire:loading.attr="disabled" wire:target="addComment"
                                     class="inline-flex items-center justify-center
-                                    gap-2 rounded-xl bg-blue-600
-                                    px-4 py-2.5 text-sm font-semibold
-                                    text-white hover:bg-blue-700
-                                    focus:outline-none focus:ring-4
-                                    focus:ring-blue-300
-                                    dark:focus:ring-blue-800
-                                    transition disabled:opacity-50
-                                    disabled:cursor-wait">
+                                            gap-2 rounded-xl bg-blue-600
+                                            px-4 py-2.5 text-sm font-semibold
+                                            text-white hover:bg-blue-700
+                                            focus:outline-none focus:ring-4
+                                            focus:ring-blue-300
+                                            dark:focus:ring-blue-800
+                                            transition disabled:opacity-50
+                                            disabled:cursor-wait">
 
                                     <span wire:loading.remove wire:target="addComment">
                                         <x-lucide-send class="w-4 h-4" />
@@ -641,9 +729,7 @@ new class extends Component {
 
                         </form>
                     @else
-                        <div
-                            class="flex flex-col sm:flex-row sm:items-center
-                        justify-between gap-3">
+                        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
 
                             <div>
                                 <p class="text-sm font-semibold text-gray-900 dark:text-white">

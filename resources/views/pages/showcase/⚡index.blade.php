@@ -503,11 +503,11 @@ new class extends Component {
             <input type="search" wire:model.live.debounce.400ms="search" placeholder="Search projects..."
                 autocomplete="off"
                 class="block w-full h-10 ps-10 pe-10 text-sm
-               text-heading bg-neutral-primary
-               border border-default rounded-xl
-               placeholder:text-body
-               focus:ring-2 focus:ring-brand-medium
-               focus:border-brand transition" />
+                        text-heading bg-neutral-primary
+                        border border-default rounded-xl
+                        placeholder:text-body
+                        focus:ring-2 focus:ring-brand-medium
+                        focus:border-brand transition" />
 
             @if ($search !== '')
                 <button type="button" wire:click="$set('search', '')"
@@ -726,9 +726,9 @@ new class extends Component {
                                                 <span
                                                     class="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-body bg-neutral-secondary-soft rounded-lg">
 
-                                                    <x-lucide-calendar class="w-4 h-4" />
+                                                    <x-lucide-clock class="w-4 h-4" />
 
-                                                    {{ $project->created_at->format('d M Y') }}
+                                                    {{ $project->created_at->diffForHumans() }}
                                                 </span>
 
                                                 {{-- Like Button --}}
