@@ -26,7 +26,7 @@ new class extends Component {
                     </ul>
                 @endrole
 
-                <livewire:partial.storage-limit class="absolute bottom-0 w-[90%]" />
+                <livewire:partial.storage-usage class="absolute bottom-0 w-[90%]" />
 
             </div>
         </aside>

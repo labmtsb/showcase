@@ -35,20 +35,32 @@
     </script>
 </head>
 
+
 <body class="bg-[#FDFDFC] dark:bg-[#0a0a0a] text-[#1b1b18]">
 
-    <livewire:partial.navbar />
+    {{-- Persist Navbar --}}
+    @persist('navbar')
+        <div id="persist-navbar">
+            <livewire:partial.navbar />
+        </div>
+    @endpersist
 
-    <livewire:partial.sidebar />
+    {{-- Persist Sidebar --}}
+    @persist('sidebar')
+        <div id="persist-sidebar">
+            <livewire:partial.sidebar />
+        </div>
+    @endpersist
 
     <main class="p-4 sm:ml-64 mt-14" wire:transition.navigate="content">
 
-        <livewire:partial.breadcrumb :breadcrumb='$breadcrumb ?? []' />
+        <livewire:partial.breadcrumb :breadcrumb="$breadcrumb ?? []" />
 
         {{ $slot }}
 
     </main>
 
+    {{-- Persist Toast --}}
     @persist('toast')
         <x-toast placement="top-right" variant="success" duration="4000" :dismissible="true" :progress="true"
             :show-icon="true" max="5" width="sm" />
@@ -56,5 +68,6 @@
 
     @livewireScripts
 </body>
+
 
 </html>

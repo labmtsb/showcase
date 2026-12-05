@@ -50,31 +50,131 @@ new class extends Component {
     <x-button variant="primary" label="Change profile"
         @click="$dispatch('open-modal', { name: 'editProfileModal' })"></x-button>
 
-    <x-modal name="editProfileModal" title="Change profile" description="Update your profile informations." size="md">
 
+    <x-modal name="editProfileModal" title="Edit profile" description="Manage your personal and account information."
+        size="xl">
         <x-form livewire action="update">
 
-            <x-text-input name="nis" label="Your NIS" value="{{ Auth::user()->nis ?? '' }}" class="cursor-not-allowed"
-                disabled readonly>
-                <x-slot:hint>You not allowed to change your NIS.</x-slot:hint>
-            </x-text-input>
+            <div class="space-y-6">
 
-            <x-text-input name="name" label="Your name" value="{{ Auth::user()->name ?? '' }}"
-                class="cursor-not-allowed" disabled readonly>
-                <x-slot:hint>You not allowed to change your name.</x-slot:hint>
-            </x-text-input>
+                {{-- Personal Information --}}
+                <section class="space-y-4">
 
-            <x-text-input name="email" label="Your new email" wire:model="email" x-ref="autofocus" required />
+                    <div class="flex items-center gap-2">
+                        <div class="flex items-center justify-center size-8 rounded-lg bg-brand/10 text-brand">
+                            <x-lucide-user-round class="size-4" />
+                        </div>
 
-            <x-text-input name="username" label="Your username" wire:model="username" required />
+                        <div>
+                            <h6 class="text-sm font-semibold text-heading">
+                                Personal information
+                            </h6>
 
+                            <p class="text-xs text-body">
+                                Your registered identity information.
+                            </p>
+                        </div>
+                    </div>
 
-            <div class="flex items-center justify-end gap-3">
-                <x-button type="button" label="Cancel" variant="secondary"
-                    @click="$dispatch('close-modal', { name: 'editProfileModal' })" />
-                <x-button type="submit" label="Update" loading-label="Updating..." variant="primary" target="update" />
+                    {{-- NIS --}}
+                    <div class="space-y-1">
+                        <x-text-input name="nis" label="Student identification number (NIS)"
+                            value="{{ Auth::user()->nis ?? '' }}" class="cursor-not-allowed" disabled readonly>
+                            <x-slot:hint>
+                                <span class="inline-flex items-center gap-1.5">
+                                    <x-lucide-lock class="size-3.5" />
+                                    Your NIS cannot be changed.
+                                </span>
+                            </x-slot:hint>
+                        </x-text-input>
+                    </div>
+
+                    {{-- Name --}}
+                    <div class="space-y-1">
+                        <x-text-input name="name" label="Full name" value="{{ Auth::user()->name }}"
+                            class="cursor-not-allowed" disabled readonly>
+                            <x-slot:hint>
+                                <span class="inline-flex items-center gap-1.5">
+                                    <x-lucide-lock class="size-3.5" />
+                                    Your name cannot be changed.
+                                </span>
+                            </x-slot:hint>
+                        </x-text-input>
+                    </div>
+
+                </section>
+
+                {{-- Account Information --}}
+                <section class="space-y-4">
+
+                    <div class="flex items-center gap-2">
+                        <div class="flex items-center justify-center size-8 rounded-lg bg-brand/10 text-brand">
+                            <x-lucide-shield-user class="size-4" />
+                        </div>
+
+                        <div>
+                            <h6 class="text-sm font-semibold text-heading">
+                                Account information
+                            </h6>
+
+                            <p class="text-xs text-body">
+                                Update your email address and username.
+                            </p>
+                        </div>
+                    </div>
+
+                    {{-- Email --}}
+                    <x-text-input name="email" label="Email address" type="email" wire:model="email"
+                        x-ref="autofocus" placeholder="Enter your email address" required>
+                        <x-slot:hint>
+                            <span class="inline-flex items-center gap-1.5">
+                                <x-lucide-mail class="size-3.5" />
+                                Use an active email address.
+                            </span>
+                        </x-slot:hint>
+                    </x-text-input>
+
+                    {{-- Username --}}
+                    <x-text-input name="username" label="Username" wire:model="username"
+                        placeholder="Enter your username" required>
+                        <x-slot:hint>
+                            <span class="inline-flex items-center gap-1.5">
+                                <x-lucide-at-sign class="size-3.5" />
+                                Your username is used to identify your account.
+                            </span>
+                        </x-slot:hint>
+                    </x-text-input>
+
+                </section>
+
+                {{-- Information Notice --}}
+                <div
+                    class="flex items-start gap-3 p-3 rounded-lg
+                        border border-default bg-neutral-secondary-medium">
+
+                    <x-lucide-info class="size-4 shrink-0 text-body mt-0.5" />
+
+                    <p class="text-xs text-body leading-relaxed">
+                        Your NIS and full name are registered identity information
+                        and cannot be modified through this form.
+                    </p>
+
+                </div>
+
+                {{-- Actions --}}
+                <div class="flex items-center justify-end gap-3 pt-4 border-t border-default">
+
+                    <x-button type="button" label="Cancel" variant="secondary"
+                        @click="$dispatch('close-modal', { name: 'editProfileModal' })" />
+
+                    <x-button type="submit" label="Save changes" loading-label="Saving..." variant="primary"
+                        target="update" />
+
+                </div>
+
             </div>
-        </x-form>
 
+        </x-form>
     </x-modal>
+
 </div>

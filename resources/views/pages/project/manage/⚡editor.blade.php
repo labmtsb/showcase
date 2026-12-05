@@ -4,6 +4,7 @@ use Livewire\Component;
 use Livewire\Attributes\Locked;
 use Livewire\Attributes\On;
 use Illuminate\Support\Facades\Storage;
+use App\Services\ProjectStorageService;
 use Illuminate\Validation\ValidationException;
 
 new class extends Component {
@@ -124,16 +125,81 @@ new class extends Component {
 
         $disk = Storage::disk('local');
 
-        // Pastikan file belum berubah menjadi terlalu besar.
-        $success = $disk->put($path, $this->content);
+        // Pastikan file masih tersedia.
+        abort_unless($disk->exists($path) && !$disk->directoryExists($path), 404, 'File tidak ditemukan.');
 
-        abort_unless($success, 500, 'Gagal menyimpan file.');
+        $storageService = app(ProjectStorageService::class);
+        $user = auth()->user();
 
+        /*
+         * HITUNG SELISIH UKURAN FILE
+         */
+        $oldSize = (int) $disk->size($path);
+        $newSize = strlen($this->content);
+
+        $sizeDifference = $newSize - $oldSize;
+
+        /*
+         * RESERVASI STORAGE JIKA UKURAN BERTAMBAH
+         */
+        if ($sizeDifference > 0) {
+            try {
+                $storageService->reserve($user, $sizeDifference);
+            } catch (ValidationException $e) {
+                $message = collect($e->errors())->flatten()->first() ?? 'Your storage limit has been reached.';
+
+                $this->dispatch('toast', variant: 'error', title: 'Storage Limit Exceeded!', message: $message);
+
+                return;
+            }
+        }
+
+        /*
+         * SIMPAN FILE
+         */
+        try {
+            $success = $disk->put($path, $this->content);
+
+            if (!$success) {
+                throw new \RuntimeException('Gagal menyimpan file.');
+            }
+        } catch (\Throwable $e) {
+            report($e);
+
+            /*
+             * KEMBALIKAN RESERVASI JIKA PENYIMPANAN GAGAL
+             */
+            if ($sizeDifference > 0) {
+                try {
+                    $storageService->release($user, $sizeDifference);
+                } catch (\Throwable $releaseException) {
+                    report($releaseException);
+                }
+            }
+
+            $this->dispatch('project-file-editor-notification', message: 'Gagal menyimpan file.');
+
+            return;
+        }
+
+        /*
+         * KEMBALIKAN STORAGE JIKA UKURAN BERKURANG
+         */
+        if ($sizeDifference < 0) {
+            $storageService->release($user, abs($sizeDifference));
+        }
+
+        /*
+         * PERBARUI STATE EDITOR
+         */
         $this->originalContent = $this->content;
 
         $this->dispatch('project-file-editor-saved');
 
         $this->dispatch('project-file-editor-notification', message: 'File berhasil disimpan.');
+
+        // Refresh penggunaan storage.
+        $this->dispatch('project-storage-updated');
     }
 
     public function closeEditor(): void

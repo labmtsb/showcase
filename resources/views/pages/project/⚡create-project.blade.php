@@ -6,13 +6,14 @@ use Illuminate\Support\Str;
 use Illuminate\Validation\Rule;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Storage;
+use App\Services\ProjectStorageService;
 
 new class extends Component {
     public $projectName = '';
 
     public function save()
     {
-        // basic validation: only letters A-Z allowed
+        // Basic validation: only letters A-Z allowed.
         $this->validate(
             [
                 'projectName' => ['required', 'string', 'max:125', 'regex:/^[A-Za-z\s]+$/', Rule::unique('projects', 'project_name')->where(fn($query) => $query->where('user_id', Auth::id()))],
@@ -25,13 +26,21 @@ new class extends Component {
 
         $slug = Str::slug($this->projectName);
 
-        $path = 'projects/' . Auth::id() . '/' . Str::slug($this->projectName) . '/';
+        $path = 'projects/' . Auth::id() . '/' . $slug . '/';
 
         $disk = Storage::disk('local');
 
+        $storageService = app(ProjectStorageService::class);
+
+        $user = Auth::user();
+
         $project = null;
 
+        $storageReserved = false;
+        $reservedBytes = 0;
+
         try {
+            // Buat record project.
             $project = Project::create([
                 'user_id' => Auth::id(),
                 'project_name' => $this->projectName,
@@ -39,25 +48,70 @@ new class extends Component {
                 'path' => $path,
             ]);
 
-            $disk->makeDirectory($path);
+            // Buat direktori project.
+            if (!$disk->makeDirectory($path) && !$disk->directoryExists($path)) {
+                throw new \RuntimeException('Failed to create project directory.');
+            }
 
+            // Render template HTML.
             $html = view('templates.project-starter', [
                 'projectName' => $project->project_name,
             ])->render();
 
-            if (!$disk->put($path . 'index.html', $html)) {
+            /*
+             * HITUNG UKURAN STARTER FILE
+             */
+            $reservedBytes = strlen($html);
+
+            /*
+             * RESERVASI STORAGE
+             */
+            $storageService->reserve($user, $reservedBytes);
+
+            $storageReserved = true;
+
+            /*
+             * SIMPAN STARTER FILE
+             */
+            $stored = $disk->put($path . 'index.html', $html);
+
+            if (!$stored) {
                 throw new \RuntimeException('Failed to create starter file.');
             }
         } catch (\Throwable $e) {
-            // Rollback project record if already created
-            $project?->delete();
+            report($e);
 
-            // Remove incomplete project directory
-            $disk->deleteDirectory($path);
+            /*
+             * HAPUS FILE DAN DIREKTORI YANG SUDAH DIBUAT
+             */
+            try {
+                if ($disk->directoryExists($path)) {
+                    $disk->deleteDirectory($path);
+                }
+            } catch (\Throwable $cleanupException) {
+                report($cleanupException);
+            }
+
+            /*
+             * KEMBALIKAN RESERVASI STORAGE
+             *
+             * Hanya jika reservasi sebelumnya berhasil.
+             */
+            if ($storageReserved) {
+                try {
+                    $storageService->release($user, $reservedBytes);
+                } catch (\Throwable $releaseException) {
+                    report($releaseException);
+                }
+            }
+
+            // Rollback project record.
+            $project?->delete();
 
             throw $e;
         }
 
+        // Bersihkan state form.
         $this->reset(['projectName']);
 
         $this->dispatch('projects-updated');
@@ -65,6 +119,9 @@ new class extends Component {
         $this->dispatch('close-modal')->to(ref: 'addNewProjectModal');
 
         $this->dispatch('toast', variant: 'success', title: 'Success!', message: 'Add new project successfully.');
+
+        // Refresh penggunaan storage.
+        $this->dispatch('project-storage-updated');
     }
 };
 ?>

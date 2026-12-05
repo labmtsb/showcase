@@ -6,6 +6,7 @@ use Livewire\WithFileUploads;
 use Livewire\Attributes\Locked;
 use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Storage;
+use App\Services\ProjectStorageService;
 use Illuminate\Validation\ValidationException;
 
 new class extends Component {
@@ -380,6 +381,8 @@ new class extends Component {
 
     public function uploadFiles(): void
     {
+        abort_unless(auth()->check(), 401);
+
         $this->uploads = array_values($this->uploads);
         $this->uploadPaths = array_values($this->uploadPaths);
 
@@ -410,6 +413,9 @@ new class extends Component {
             return;
         }
 
+        /*
+         * Pastikan direktori tujuan berada di dalam root project.
+         */
         abort_unless($this->isInsideRoot($this->currentDirectory), 403);
 
         $disk = Storage::disk('local');
@@ -420,7 +426,27 @@ new class extends Component {
             return;
         }
 
+        /*
+         * PERIKSA STORAGE LIMIT
+         *
+         * Hitung total ukuran seluruh file yang akan di-upload.
+         */
+        $additionalBytes = collect($this->uploads)->sum(fn($file) => (int) $file->getSize());
+
+        try {
+            app(ProjectStorageService::class)->reserve(auth()->user(), (int) $additionalBytes);
+        } catch (ValidationException $e) {
+            $message = collect($e->errors())->flatten()->first() ?? 'Your storage limit has been reached.';
+
+            $this->dispatch('toast', variant: 'error', title: 'Storage Limit Exceeded!', message: $message);
+
+            return;
+        }
+
         $uploadedCount = 0;
+        $uploadedBytes = 0;
+
+        $storageService = app(ProjectStorageService::class);
 
         try {
             foreach ($this->uploads as $index => $file) {
@@ -474,21 +500,48 @@ new class extends Component {
                     throw new \RuntimeException('Failed to store file: ' . $safeName);
                 }
 
+                // Catat jumlah file dan ukuran file yang berhasil disimpan.
                 $uploadedCount++;
+                $uploadedBytes += (int) $file->getSize();
             }
         } catch (\Throwable $e) {
             report($e);
+
+            /*
+             * Kembalikan reservasi untuk file yang gagal di-upload.
+             *
+             * Total reservasi - total file yang berhasil disimpan.
+             */
+            $failedBytes = max(0, $additionalBytes - $uploadedBytes);
+
+            if ($failedBytes > 0) {
+                $storageService->release(auth()->user(), $failedBytes);
+            }
+
+            // Refresh penggunaan storage.
+            $this->dispatch('project-storage-updated');
 
             $this->dispatch('toast', variant: 'error', title: 'Upload Failed!', message: $uploadedCount > 0 ? "Some files were uploaded successfully ({$uploadedCount}), but the remaining files could not be uploaded." : 'An error occurred while uploading files.');
 
             return;
         }
 
+        /*
+         * Bersihkan state upload.
+         */
         $this->reset(['uploads', 'uploadPaths']);
 
+        /*
+         * Tampilkan notifikasi berhasil.
+         */
         $this->dispatch('toast', variant: 'success', title: 'Success!', message: "{$uploadedCount} file(s) successfully uploaded.");
 
+        /*
+         * Refresh tampilan File Manager dan Storage Usage.
+         */
         $this->dispatch('upload-completed');
+
+        $this->dispatch('project-storage-updated');
     }
 
     private function normalizeUploadPath(string $path): array
@@ -631,13 +684,6 @@ new class extends Component {
             return;
         }
 
-        // Jika transfer merupakan bulk move.
-        if ($this->transferSourceType === 'bulk') {
-            $this->confirmBulkMove();
-
-            return;
-        }
-
         // Validasi jenis operasi.
         abort_unless(in_array($this->transferOperation, ['copy', 'move'], true), 400);
 
@@ -668,6 +714,9 @@ new class extends Component {
 
         $disk = Storage::disk('local');
 
+        $storageService = app(ProjectStorageService::class);
+        $user = auth()->user();
+
         // Pastikan direktori tujuan masih tersedia.
         if (!$disk->directoryExists($destination)) {
             $this->dispatch('toast', variant: 'error', title: 'Destination Not Found!', message: 'The target directory was not found or is no longer available.');
@@ -690,7 +739,7 @@ new class extends Component {
             }
         }
 
-        // Folder tidak boleh dipindahkan atau disalin ke dirinya sendiri
+        // Folder tidak boleh ditransfer ke dirinya sendiri
         // maupun ke salah satu subfolder di dalamnya.
         if ($this->transferSourceType === 'folder') {
             if ($destination === $source || str_starts_with($destination, $source . '/')) {
@@ -712,6 +761,39 @@ new class extends Component {
 
         $operation = $this->transferOperation;
 
+        /*
+         * HITUNG UKURAN STORAGE
+         *
+         * Hanya diperlukan untuk operasi copy.
+         * Move tidak mengubah penggunaan storage.
+         */
+        $additionalBytes = 0;
+
+        if ($operation === 'copy') {
+            if ($this->transferSourceType === 'file') {
+                $additionalBytes = (int) $disk->size($source);
+            } else {
+                $files = $disk->allFiles($source);
+
+                $additionalBytes = (int) collect($files)->sum(fn($file) => (int) $disk->size($file));
+            }
+
+            /*
+             * RESERVASI STORAGE
+             *
+             * Reservasi dilakukan sebelum proses copy.
+             */
+            try {
+                $storageService->reserve($user, $additionalBytes);
+            } catch (ValidationException $e) {
+                $message = collect($e->errors())->flatten()->first() ?? 'Your storage limit has been reached.';
+
+                $this->dispatch('toast', variant: 'error', title: 'Storage Limit Exceeded!', message: $message);
+
+                return;
+            }
+        }
+
         try {
             if ($this->transferSourceType === 'file') {
                 // Copy atau Move file.
@@ -727,7 +809,6 @@ new class extends Component {
                     $success = File::copyDirectory($disk->path($source), $disk->path($target));
                 } else {
                     // Move folder secara langsung menggunakan rename.
-                    // Kedua path berada pada disk local yang sama.
                     $success = rename($disk->path($source), $disk->path($target));
                 }
 
@@ -738,7 +819,43 @@ new class extends Component {
         } catch (\Throwable $e) {
             report($e);
 
+            /*
+             * KOMPENSASI RESERVASI
+             *
+             * Jika copy gagal, bersihkan kemungkinan target
+             * yang sudah terbuat sebagian.
+             */
+            if ($operation === 'copy' && $additionalBytes > 0) {
+                $cleanupSucceeded = true;
+
+                try {
+                    if ($disk->directoryExists($target)) {
+                        $cleanupSucceeded = $disk->deleteDirectory($target);
+                    } elseif ($disk->exists($target)) {
+                        $cleanupSucceeded = $disk->delete($target);
+                    }
+                } catch (\Throwable $cleanupException) {
+                    report($cleanupException);
+
+                    $cleanupSucceeded = false;
+                }
+
+                /*
+                 * Kembalikan reservasi hanya jika target
+                 * berhasil dibersihkan.
+                 *
+                 * Jika cleanup gagal, reservasi dipertahankan
+                 * agar counter tidak lebih kecil dari penggunaan
+                 * storage yang mungkin masih tersisa.
+                 */
+                if ($cleanupSucceeded) {
+                    $storageService->release($user, $additionalBytes);
+                }
+            }
+
             $this->dispatch('toast', variant: 'error', title: 'Transfer Failed!', message: 'An error occurred while ' . ($operation === 'copy' ? 'copying' : 'moving') . ' the file or folder. Please try again.');
+
+            $this->dispatch('project-storage-updated');
 
             return;
         }
@@ -753,6 +870,8 @@ new class extends Component {
 
         // Refresh daftar file dan folder.
         $this->dispatch('transfer-completed');
+
+        $this->dispatch('project-storage-updated');
     }
 
     private function resetTransfer(): void
@@ -857,24 +976,23 @@ new class extends Component {
         $target = $parent . '/' . $newName;
 
         // Jangan menimpa item yang sudah ada.
-        if ($disk->exists($target) || $disk->directoryExists($target)) {
+        if ($disk->exists($target)) {
             throw \Illuminate\Validation\ValidationException::withMessages([
                 'renameName' => 'Nama tersebut sudah digunakan.',
             ]);
         }
 
-        $success = $isDirectory ? $disk->move($source, $target) : $disk->move($source, $target);
+        // Rename file atau folder.
+        $success = $disk->move($source, $target);
 
         abort_unless($success, 500, 'Gagal mengubah nama item.');
 
-        // Jika folder yang diubah nama merupakan direktori aktif
-        // atau induk dari direktori aktif, perbarui path-nya.
+        // Perbarui direktori aktif jika berada di dalam folder yang diubah nama.
         if ($this->currentDirectory === $source || str_starts_with($this->currentDirectory, $source . '/')) {
             $this->currentDirectory = $target . substr($this->currentDirectory, strlen($source));
         }
 
-        // Jika ada direktori tujuan transfer yang berada di dalam folder
-        // yang diubah nama, perbarui juga path tersebut.
+        // Perbarui tujuan transfer jika berada di dalam folder yang diubah nama.
         if ($this->transferDestination === $source || str_starts_with($this->transferDestination, $source . '/')) {
             $this->transferDestination = $target . substr($this->transferDestination, strlen($source));
         }
@@ -903,11 +1021,45 @@ new class extends Component {
 
         $disk = Storage::disk('local');
 
+        $storageService = app(ProjectStorageService::class);
+
+        $user = auth()->user();
+
         if ($type === 'folder') {
             abort_unless($disk->directoryExists($path), 404);
 
-            // Hapus seluruh isi folder secara rekursif.
-            $disk->deleteDirectory($path);
+            /*
+             * HITUNG PENGGUNAAN STORAGE
+             *
+             * Ambil seluruh file dalam folder secara rekursif,
+             * kemudian jumlahkan ukuran masing-masing file.
+             */
+            $files = $disk->allFiles($path);
+
+            $deletedBytes = collect($files)->sum(fn($file) => (int) $disk->size($file));
+
+            /*
+             * HAPUS FOLDER
+             *
+             * Counter hanya dikurangi jika penghapusan berhasil.
+             */
+            $deleted = $disk->deleteDirectory($path);
+
+            if (!$deleted) {
+                $this->dispatch('toast', variant: 'error', title: 'Delete Failed!', message: 'An error occurred while deleting the folder.');
+
+                return;
+            }
+
+            /*
+             * KEMBALIKAN STORAGE
+             *
+             * Kurangi penggunaan storage berdasarkan
+             * total ukuran seluruh file yang dihapus.
+             */
+            if ($deletedBytes > 0) {
+                $storageService->release($user, (int) $deletedBytes);
+            }
 
             // Bersihkan state folder yang sudah dihapus.
             foreach (array_keys($this->expanded) as $expandedPath) {
@@ -918,15 +1070,40 @@ new class extends Component {
 
             $this->dispatch('toast', variant: 'success', title: 'Success!', message: 'Folder successfully deleted.');
 
+            $this->dispatch('project-storage-updated');
+
             return;
         }
 
         if ($type === 'file') {
             abort_unless($disk->exists($path) && !$disk->directoryExists($path), 404);
 
-            $disk->delete($path);
+            /*
+             * HITUNG UKURAN FILE
+             */
+            $deletedBytes = (int) $disk->size($path);
 
-            $this->dispatch('toast', variant: 'success', title: 'Success!', message: 'file(s) successfully deleted.');
+            /*
+             * HAPUS FILE
+             */
+            $deleted = $disk->delete($path);
+
+            if (!$deleted) {
+                $this->dispatch('toast', variant: 'error', title: 'Delete Failed!', message: 'An error occurred while deleting the file.');
+
+                return;
+            }
+
+            /*
+             * KEMBALIKAN STORAGE
+             */
+            if ($deletedBytes > 0) {
+                $storageService->release($user, $deletedBytes);
+            }
+
+            $this->dispatch('toast', variant: 'success', title: 'Success!', message: 'File successfully deleted.');
+
+            $this->dispatch('project-storage-updated');
 
             return;
         }
@@ -1018,6 +1195,13 @@ new class extends Component {
         // Catatan item yang dibuat untuk kebutuhan rollback.
         $createdFiles = [];
         $createdDirectories = [];
+
+        // Storage service.
+        $storageService = app(ProjectStorageService::class);
+        $user = auth()->user();
+
+        // Status reservasi storage.
+        $storageReserved = false;
 
         try {
             // =========================================
@@ -1164,6 +1348,25 @@ new class extends Component {
             }
 
             // =========================================
+            // TAHAP 7.1: RESERVASI STORAGE
+            // =========================================
+
+            try {
+                $storageService->reserve($user, (int) $totalSize);
+
+                $storageReserved = true;
+            } catch (ValidationException $e) {
+                // Tutup arsip karena proses ekstraksi tidak dilanjutkan.
+                $zip->close();
+
+                $message = collect($e->errors())->flatten()->first() ?? 'Your storage limit has been reached.';
+
+                $this->dispatch('toast', variant: 'error', title: 'Storage Limit Exceeded!', message: $message);
+
+                return;
+            }
+
+            // =========================================
             // TAHAP 8: FUNGSI MEMBUAT DIREKTORI
             // =========================================
 
@@ -1267,17 +1470,79 @@ new class extends Component {
             // Tutup arsip jika masih terbuka.
             $zip->close();
 
-            // Hapus file yang berhasil atau parsial dibuat.
+            /*
+             * HAPUS FILE HASIL EKSTRAKSI
+             *
+             * Termasuk file yang mungkin hanya tertulis sebagian.
+             */
             if (!empty($createdFiles)) {
-                $disk->delete($createdFiles);
+                try {
+                    $disk->delete($createdFiles);
+                } catch (\Throwable $deleteException) {
+                    report($deleteException);
+                }
             }
 
-            // Hapus direktori yang dibuat oleh proses ekstraksi.
-            // Urutkan dari direktori terdalam.
+            /*
+             * HITUNG FILE YANG MASIH TERTINGGAL
+             *
+             * Jika ada file yang gagal dihapus, kapasitasnya
+             * harus tetap tercatat dalam counter MySQL.
+             */
+            $retainedBytes = 0;
+
+            foreach ($createdFiles as $createdFile) {
+                try {
+                    if ($disk->exists($createdFile) && !$disk->directoryExists($createdFile)) {
+                        $retainedBytes += (int) $disk->size($createdFile);
+                    }
+                } catch (\Throwable $sizeException) {
+                    report($sizeException);
+
+                    /*
+                     * Jika ukuran file tidak dapat diketahui,
+                     * jangan mengembalikan seluruh reservasi.
+                     *
+                     * Pertahankan seluruh reservasi sebagai
+                     * langkah konservatif.
+                     */
+                    $retainedBytes = (int) $totalSize;
+
+                    break;
+                }
+            }
+
+            /*
+             * HAPUS DIREKTORI YANG DIBUAT
+             *
+             * Urutkan dari direktori terdalam.
+             */
             foreach (array_reverse(array_unique($createdDirectories)) as $directory) {
-                if ($disk->directoryExists($directory)) {
-                    if (!$disk->deleteDirectory($directory)) {
-                        report(new \RuntimeException('Gagal melakukan rollback direktori: ' . $directory));
+                try {
+                    if ($disk->directoryExists($directory)) {
+                        if (!$disk->deleteDirectory($directory)) {
+                            report(new \RuntimeException('Gagal melakukan rollback direktori: ' . $directory));
+                        }
+                    }
+                } catch (\Throwable $directoryException) {
+                    report($directoryException);
+                }
+            }
+
+            /*
+             * KEMBALIKAN RESERVASI STORAGE
+             *
+             * Reservasi dikurangi sebesar kapasitas yang
+             * tidak lagi digunakan.
+             */
+            if ($storageReserved) {
+                $releaseBytes = max(0, (int) $totalSize - $retainedBytes);
+
+                if ($releaseBytes > 0) {
+                    try {
+                        $storageService->release($user, $releaseBytes);
+                    } catch (\Throwable $releaseException) {
+                        report($releaseException);
                     }
                 }
             }
@@ -1287,6 +1552,9 @@ new class extends Component {
 
             // Notifikasi kepada pengguna.
             $this->dispatch('toast', variant: 'error', title: 'Extraction Failed!', message: 'The archive failed to extract. Make sure the ZIP file is valid, does not contain conflicting names, and is not corrupted.');
+
+            // Refresh penggunaan storage.
+            $this->dispatch('project-storage-updated');
 
             return;
         }
@@ -1299,6 +1567,8 @@ new class extends Component {
 
         // Beritahu frontend bahwa ekstraksi selesai.
         $this->dispatch('archive-extracted');
+
+        $this->dispatch('project-storage-updated');
     }
 
     public function clearArchiveError(): void
@@ -1568,8 +1838,13 @@ new class extends Component {
 
         $disk = Storage::disk('local');
 
+        $storageService = app(ProjectStorageService::class);
+
+        $user = auth()->user();
+
         $deletedCount = 0;
         $failedCount = 0;
+        $deletedBytes = 0;
 
         // Hilangkan duplikasi path.
         $selectedPaths = array_unique($this->selectedItems);
@@ -1605,6 +1880,22 @@ new class extends Component {
                     continue;
                 }
 
+                /*
+                 * HITUNG UKURAN ITEM
+                 *
+                 * Hitung sebelum penghapusan agar ukuran file
+                 * masih dapat dibaca.
+                 */
+                $itemBytes = 0;
+
+                if ($isDirectory) {
+                    $files = $disk->allFiles($path);
+
+                    $itemBytes = collect($files)->sum(fn($file) => (int) $disk->size($file));
+                } else {
+                    $itemBytes = (int) $disk->size($path);
+                }
+
                 // Hapus folder beserta seluruh isinya.
                 if ($isDirectory) {
                     $success = $disk->deleteDirectory($path);
@@ -1628,11 +1919,28 @@ new class extends Component {
                     continue;
                 }
 
+                // Tambahkan ukuran hanya jika penghapusan berhasil.
+                $deletedBytes += $itemBytes;
+
                 $deletedCount++;
             } catch (\Throwable $e) {
                 report($e);
 
                 $failedCount++;
+            }
+        }
+
+        /*
+         * KEMBALIKAN STORAGE
+         *
+         * Kurangi counter MySQL berdasarkan total ukuran
+         * seluruh item yang berhasil dihapus.
+         */
+        if ($deletedBytes > 0) {
+            try {
+                $storageService->release($user, $deletedBytes);
+            } catch (\Throwable $e) {
+                report($e);
             }
         }
 
@@ -1650,6 +1958,9 @@ new class extends Component {
 
         // Beritahu Alpine untuk memperbarui tampilan jika diperlukan.
         $this->dispatch('bulk-delete-completed');
+
+        // Refresh tampilan penggunaan storage.
+        $this->dispatch('project-storage-updated');
     }
 
     public function startBulkTransfer(string $operation): void
@@ -1691,6 +2002,11 @@ new class extends Component {
         abort_if(empty($this->transferSourcePaths), 400);
 
         $disk = Storage::disk('local');
+
+        $storageService = app(ProjectStorageService::class);
+
+        $user = auth()->user();
+
         $operation = $this->transferOperation;
 
         $destination = str_replace('\\', '/', $this->transferDestination);
@@ -1708,14 +2024,18 @@ new class extends Component {
         }
 
         $sourceDirectory = $this->currentDirectory;
+
         $items = [];
 
+        $additionalBytes = 0;
+
         /*
-        |--------------------------------------------------------------------------
-        | Preflight Validation
-        |--------------------------------------------------------------------------
-        | Validasi seluruh sumber dan target sebelum mulai memproses item.
-        */
+    |--------------------------------------------------------------------------
+    | Preflight Validation
+    |--------------------------------------------------------------------------
+    | Validasi seluruh sumber dan target sebelum mulai memproses item.
+    | Sekaligus menghitung ukuran seluruh item untuk operasi copy.
+    */
 
         foreach (array_unique($this->transferSourcePaths) as $source) {
             $source = str_replace('\\', '/', $source);
@@ -1725,12 +2045,14 @@ new class extends Component {
             $source = trim($source, '/');
 
             abort_unless($this->isInsideRoot($source), 403);
+
             abort_if($source === $this->rootPath, 403);
 
             // Sumber harus merupakan item langsung dari direktori asal.
             abort_unless(dirname($source) === $sourceDirectory, 403);
 
             $isDirectory = $disk->directoryExists($source);
+
             $isFile = $disk->exists($source) && !$isDirectory;
 
             if (!$isDirectory && !$isFile) {
@@ -1739,7 +2061,7 @@ new class extends Component {
                 return;
             }
 
-            // Mencegah folder disalin atau dipindahkan ke dalam dirinya sendiri.
+            // Mencegah folder ditransfer ke dalam dirinya sendiri.
             if ($isDirectory && ($destination === $source || str_starts_with($destination, $source . '/'))) {
                 $this->dispatch('toast', variant: 'error', title: 'Invalid Destination!', message: 'The destination cannot be inside one of the selected folders.');
 
@@ -1755,10 +2077,30 @@ new class extends Component {
                 return;
             }
 
+            /*
+             * Hitung ukuran item hanya untuk operasi copy.
+             *
+             * Move tidak menambah penggunaan storage.
+             */
+            $itemBytes = 0;
+
+            if ($operation === 'copy') {
+                if ($isDirectory) {
+                    $files = $disk->allFiles($source);
+
+                    $itemBytes = (int) collect($files)->sum(fn($file) => (int) $disk->size($file));
+                } else {
+                    $itemBytes = (int) $disk->size($source);
+                }
+
+                $additionalBytes += $itemBytes;
+            }
+
             $items[] = [
                 'source' => $source,
                 'target' => $target,
                 'type' => $isDirectory ? 'folder' : 'file',
+                'bytes' => $itemBytes,
             ];
         }
 
@@ -1767,10 +2109,29 @@ new class extends Component {
         }
 
         /*
-        |--------------------------------------------------------------------------
-        | Execute Transfer
-        |--------------------------------------------------------------------------
-        */
+    |--------------------------------------------------------------------------
+    | Reserve Storage
+    |--------------------------------------------------------------------------
+    | Reservasi hanya dilakukan untuk operasi copy.
+    */
+
+        if ($operation === 'copy' && $additionalBytes > 0) {
+            try {
+                $storageService->reserve($user, $additionalBytes);
+            } catch (ValidationException $e) {
+                $message = collect($e->errors())->flatten()->first() ?? 'Your storage limit has been reached.';
+
+                $this->dispatch('toast', variant: 'error', title: 'Storage Limit Exceeded!', message: $message);
+
+                return;
+            }
+        }
+
+        /*
+    |--------------------------------------------------------------------------
+    | Execute Transfer
+    |--------------------------------------------------------------------------
+    */
 
         $attemptedItems = [];
 
@@ -1806,24 +2167,56 @@ new class extends Component {
             report($e);
 
             /*
-            |--------------------------------------------------------------------------
-            | Rollback
-            |--------------------------------------------------------------------------
-            | Menghapus hasil copy atau mengembalikan item yang sudah dipindahkan.
-            */
+        |--------------------------------------------------------------------------
+        | Rollback
+        |--------------------------------------------------------------------------
+        | Copy:
+        | - Hapus hasil copy.
+        | - Kembalikan reservasi untuk hasil yang berhasil dibersihkan.
+        | - Pertahankan reservasi untuk hasil yang gagal dibersihkan.
+        |
+        | Move:
+        | - Kembalikan item ke lokasi asal.
+        | - Tidak mengubah counter storage.
+        */
+
+            $retainedBytes = 0;
 
             foreach (array_reverse($attemptedItems) as $item) {
-                try {
-                    $source = $item['source'];
-                    $target = $item['target'];
+                $source = $item['source'];
+                $target = $item['target'];
 
+                try {
                     if ($operation === 'copy') {
+                        $cleanupSuccess = true;
+
                         if ($item['type'] === 'folder') {
-                            $disk->deleteDirectory($target);
+                            if ($disk->directoryExists($target)) {
+                                $cleanupSuccess = $disk->deleteDirectory($target);
+                            }
+
+                            // Pastikan hasil copy benar-benar sudah tidak ada.
+                            if ($disk->directoryExists($target) || $disk->exists($target)) {
+                                $cleanupSuccess = false;
+                            }
                         } else {
-                            $disk->delete($target);
+                            if ($disk->exists($target)) {
+                                $cleanupSuccess = $disk->delete($target);
+                            }
+
+                            if ($disk->exists($target)) {
+                                $cleanupSuccess = false;
+                            }
+                        }
+
+                        if (!$cleanupSuccess) {
+                            // Hasil copy masih tertinggal, pertahankan reservasinya.
+                            $retainedBytes += $item['bytes'];
+
+                            report(new \RuntimeException('Copy rollback cleanup failed: ' . $target));
                         }
                     } else {
+                        // Rollback move.
                         if ($item['type'] === 'folder') {
                             $rollbackSuccess = rename($disk->path($target), $disk->path($source));
                         } else {
@@ -1836,23 +2229,52 @@ new class extends Component {
                     }
                 } catch (\Throwable $rollbackException) {
                     report($rollbackException);
+
+                    /*
+                     * Jika cleanup copy mengalami exception,
+                     * pertahankan reservasi item tersebut.
+                     */
+                    if ($operation === 'copy') {
+                        $retainedBytes += $item['bytes'];
+                    }
+                }
+            }
+
+            /*
+             * Kembalikan reservasi yang tidak lagi digunakan.
+             *
+             * Termasuk item yang belum sempat diproses dan item
+             * yang berhasil dibersihkan ketika rollback.
+             */
+            if ($operation === 'copy' && $additionalBytes > 0) {
+                $releaseBytes = max(0, $additionalBytes - $retainedBytes);
+
+                if ($releaseBytes > 0) {
+                    try {
+                        $storageService->release($user, $releaseBytes);
+                    } catch (\Throwable $releaseException) {
+                        report($releaseException);
+                    }
                 }
             }
 
             $this->dispatch('toast', variant: 'error', title: 'Transfer Failed!', message: 'An error occurred while processing the selected items. Please try again.');
 
+            $this->dispatch('project-storage-updated');
+
             return;
         }
 
         /*
-        |--------------------------------------------------------------------------
-        | Success
-        |--------------------------------------------------------------------------
-        */
+    |--------------------------------------------------------------------------
+    | Success
+    |--------------------------------------------------------------------------
+    */
 
         $total = count($attemptedItems);
 
-        // Untuk copy, item asal tetap ada. Untuk move, pilihan dibersihkan juga.
+        // Untuk copy, item asal tetap ada.
+        // Untuk move, item asal sudah dipindahkan.
         $this->selectedItems = [];
 
         $this->resetTransfer();
@@ -1860,6 +2282,8 @@ new class extends Component {
         $this->dispatch('toast', variant: 'success', title: 'Success!', message: $total . ' item(s) successfully ' . ($operation === 'copy' ? 'copied.' : 'moved.'));
 
         $this->dispatch('transfer-completed');
+
+        $this->dispatch('project-storage-updated');
     }
 
     public function downloadSelectedItems()
