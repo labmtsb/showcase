@@ -423,15 +423,19 @@ new class extends Component {
 
                         <div class="mt-3 flex flex-wrap items-center gap-3">
 
-                            <span class="text-xs text-body">
-                                {{ $notification->created_at->diffForHumans() }}
-                            </span>
-
                             @if (!empty($data['url']))
                                 <button type="button" wire:click="openNotification('{{ $notification->id }}')"
                                     wire:loading.attr="disabled"
                                     wire:target="openNotification('{{ $notification->id }}')"
-                                    class="text-xs font-semibold text-brand hover:underline disabled:opacity-50">
+                                    class="cursor-pointer inline-flex shrink-0 items-center justify-center gap-1.5
+                                            rounded-lg px-3 py-1.5
+                                            text-xs font-semibold
+                                            text-white bg-brand
+                                            hover:bg-brand/90
+                                            focus:outline-none focus:ring-4 focus:ring-brand/20
+                                            transition
+                                            disabled:opacity-50 disabled:cursor-wait">
+
                                     View details
                                 </button>
                             @elseif ($isUnread)
@@ -440,6 +444,10 @@ new class extends Component {
                                     Mark as read
                                 </button>
                             @endif
+
+                            <span class="text-xs text-body">
+                                {{ $notification->created_at->diffForHumans() }}
+                            </span>
 
                         </div>
 

@@ -27,6 +27,12 @@ new class extends Component {
 
     public string $body = '';
 
+    #[Locked]
+    public ?int $targetCommentId = null;
+
+    #[Locked]
+    public ?int $targetReplyId = null;
+
     /**
      * ID komentar parent yang sedang dibalas.
      */
@@ -49,7 +55,7 @@ new class extends Component {
      * Membuka modal komentar untuk proyek tertentu.
      */
     #[On('open-project-comments')]
-    public function open(int $projectId): void
+    public function open(int $projectId, ?int $commentId = null, ?int $replyId = null): void
     {
         $project = Project::query()->where('visibility', 'public')->findOrFail($projectId);
 
@@ -57,11 +63,55 @@ new class extends Component {
         $this->projectOwnerId = $project->user_id;
 
         $this->body = '';
+        $this->targetCommentId = $commentId;
+        $this->targetReplyId = $replyId;
 
         $this->resetValidation();
+
+        // Default: mulai dari halaman pertama.
         $this->resetPage('commentsPage');
 
-        // Modal langsung ditampilkan dengan skeleton.
+        /*
+         * Jika notifikasi menunjuk komentar tertentu,
+         * cari posisi komentar utama untuk menentukan halaman.
+         */
+        if ($commentId !== null) {
+            $target = ProjectComment::query()
+                ->where('project_id', $project->id)
+                ->find($replyId ?? $commentId);
+
+            if ($target) {
+                $rootCommentId = $target->parent_id ?? $target->id;
+
+                $rootComment = ProjectComment::query()->where('project_id', $project->id)->whereNull('parent_id')->find($rootCommentId);
+
+                if ($rootComment) {
+                    /*
+                     * Urutan komentar mengikuti:
+                     * latest() = created_at DESC.
+                     *
+                     * ID DESC digunakan sebagai urutan kedua
+                     * apabila created_at sama.
+                     */
+                    $precedingComments = ProjectComment::query()
+                        ->where('project_id', $project->id)
+                        ->whereNull('parent_id')
+                        ->where(function ($query) use ($rootComment) {
+                            $query->where('created_at', '>', $rootComment->created_at)->orWhere(function ($query) use ($rootComment) {
+                                $query->where('created_at', $rootComment->created_at)->where('id', '>', $rootComment->id);
+                            });
+                        })
+                        ->count();
+
+                    // Pagination modal: 8 komentar per halaman.
+                    $page = intdiv($precedingComments, 8) + 1;
+
+                    $this->setPage($page, 'commentsPage');
+                }
+            }
+        }
+
+        // Tampilkan modal dengan skeleton terlebih dahulu.
         $this->loadingComments = true;
         $this->show = true;
 
@@ -77,6 +127,11 @@ new class extends Component {
         $this->loadingComments = false;
 
         unset($this->comments);
+
+        // Beri tahu browser agar menggulir ke komentar tujuan.
+        if ($this->targetCommentId !== null) {
+            $this->dispatch('scroll-to-project-comment', commentId: $this->targetCommentId, replyId: $this->targetReplyId);
+        }
     }
 
     /**
@@ -90,6 +145,7 @@ new class extends Component {
             ->whereNull('parent_id')
             ->with(['user:id,name,avatar,role', 'replies.user:id,name,avatar,role'])
             ->latest()
+            ->orderByDesc('id')
             ->paginate(8, ['*'], 'commentsPage');
     }
 
@@ -150,17 +206,53 @@ new class extends Component {
             if ($recipient && $recipient->isNot($actor)) {
                 $isReply = $parentComment !== null;
 
+                /*
+                 * Tentukan target komentar.
+                 *
+                 * Komentar biasa:
+                 * comment_id = ID komentar baru.
+                 *
+                 * Balasan:
+                 * comment_id = ID komentar parent.
+                 * reply_id   = ID balasan baru.
+                 */
+                $targetCommentId = $isReply ? $parentComment->id : $comment->id;
+
+                $targetReplyId = $isReply ? $comment->id : null;
+
+                /*
+                 * Buat URL tujuan notifikasi.
+                 */
+                $url =
+                    route('showcase', [], false) .
+                    '?' .
+                    http_build_query(
+                        array_filter(
+                            [
+                                'open_comments' => 1,
+                                'project_id' => $project->id,
+                                'comment_id' => $targetCommentId,
+                                'reply_id' => $targetReplyId,
+                            ],
+                            fn($value) => $value !== null,
+                        ),
+                    );
+
+                /*
+                 * Kirim notifikasi.
+                 */
                 $notifications->send(
                     recipient: $recipient,
                     actor: $actor,
                     category: $isReply ? 'comment_reply' : 'project_comment',
                     title: $isReply ? 'New reply' : 'New comment',
                     message: $isReply ? "{$actor->name} replied to your comment." : "{$actor->name} commented on your project.",
+                    url: $url,
                     extra: [
                         'project_id' => $project->id,
                         'project_name' => $project->project_name,
-                        'comment_id' => $isReply ? $parentComment->id : $comment->id,
-                        'reply_id' => $isReply ? $comment->id : null,
+                        'comment_id' => $targetCommentId,
+                        'reply_id' => $targetReplyId,
                         'comment_preview' => $comment->body,
                     ],
                 );
@@ -262,6 +354,9 @@ new class extends Component {
         $this->projectId = null;
         $this->projectOwnerId = null;
 
+        $this->targetCommentId = null;
+        $this->targetReplyId = null;
+
         $this->body = '';
 
         $this->resetValidation();
@@ -279,8 +374,32 @@ new class extends Component {
         {{-- Modal Backdrop --}}
         <div x-data
             x-on:focus-comment-input.window="$nextTick(() => {
-                document.getElementById('comment-input')?.focus();
+                document.getElementById('project-comment-body')?.focus();
             })"
+            x-on:scroll-to-project-comment.window="
+                $nextTick(() => {
+                    const detail = $event.detail;
+
+                    const targetId = detail.replyId
+                        ? 'project-comment-reply-' + detail.replyId
+                        : 'project-comment-' + detail.commentId;
+
+                    const target = document.getElementById(targetId);
+
+                    if (!target) return;
+
+                    target.scrollIntoView({
+                        behavior: 'smooth',
+                        block: 'center'
+                    });
+
+                    target.classList.add('notification-highlight');
+
+                    setTimeout(() => {
+                        target.classList.remove('notification-highlight');
+                    }, 3500);
+                });
+            "
             wire:keydown.escape.window="close" wire:click.self="close"
             class="fixed inset-0 z-[100] flex items-center justify-center
             bg-gray-950/60 backdrop-blur-sm p-3 sm:p-6"
@@ -436,7 +555,7 @@ new class extends Component {
                             <article wire:key="project-comment-{{ $comment->id }}" class="mb-6 last:mb-0">
 
                                 {{-- KOMENTAR UTAMA --}}
-                                <div class="flex items-start gap-3">
+                                <div class="flex items-start gap-3" id="project-comment-{{ $comment->id }}">
 
                                     {{-- Avatar --}}
                                     <img src="{{ $comment->user->avatar ? asset($comment->user->avatar) : asset('images/default-avatar.png') }}"
@@ -545,6 +664,7 @@ new class extends Component {
 
                                         @foreach ($comment->replies as $reply)
                                             <div wire:key="project-comment-reply-{{ $reply->id }}"
+                                                id="project-comment-reply-{{ $reply->id }}"
                                                 class="relative flex items-start gap-3">
 
                                                 {{-- Connector --}}
@@ -860,6 +980,33 @@ new class extends Component {
                     rgba(255, 255, 255, 0.7),
                     transparent);
             animation: shiny 2.5s infinite;
+        }
+
+        .notification-highlight {
+            position: relative;
+            border-radius: 12px;
+            animation: notification-pulse 1s ease-in-out 3;
+        }
+
+        @keyframes notification-pulse {
+
+            0%,
+            100% {
+                background-color: transparent;
+                box-shadow: 0 0 0 0 transparent;
+            }
+
+            50% {
+                background-color: rgba(59, 130, 246, 0.12);
+                box-shadow: 0 0 0 4px rgba(59, 130, 246, 0.15);
+            }
+        }
+
+        @media (prefers-reduced-motion: reduce) {
+            .notification-highlight {
+                animation: none;
+                background-color: rgba(59, 130, 246, 0.12);
+            }
         }
     </style>
 </div>

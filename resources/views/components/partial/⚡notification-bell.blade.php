@@ -129,8 +129,17 @@ new class extends Component {
 
         $this->refreshNotificationData();
 
-        // Hanya izinkan navigasi ke URL internal.
-        if ($this->isSafeInternalUrl($url)) {
+        if (!is_string($url) || trim($url) === '') {
+            return;
+        }
+
+        $parsedUrl = parse_url($url);
+
+        $isRelativeUrl = !isset($parsedUrl['host']) && str_starts_with($url, '/') && !str_starts_with($url, '//');
+
+        $isSameHost = isset($parsedUrl['host']) && strcasecmp($parsedUrl['host'], request()->getHost()) === 0;
+
+        if ($isRelativeUrl || $isSameHost) {
             $this->redirect($url, navigate: true);
         }
     }
@@ -244,6 +253,7 @@ new class extends Component {
         {{-- Notification list --}}
         <div class="max-h-[380px] overflow-y-auto">
 
+
             @forelse ($this->notifications as $notification)
                 @php
                     $data = $notification->data;
@@ -267,58 +277,93 @@ new class extends Component {
                     };
                 @endphp
 
-                <button type="button" wire:key="notification-{{ $notification->id }}"
-                    wire:click="openNotification('{{ $notification->id }}')"
-                    class="flex w-full items-start gap-3 border-b border-default
-                           px-4 py-3 text-left transition-colors
-                           hover:bg-neutral-secondary-soft
-                           {{ $notification->read_at === null ? 'bg-brand/[0.035]' : '' }}">
-                    {{-- Category icon --}}
-                    <div class="flex size-10 shrink-0 items-center justify-center rounded-full {{ $iconColor }}">
-                        @if ($icon === 'heart')
-                            <x-lucide-heart class="size-5" />
-                        @elseif ($icon === 'message-circle')
-                            <x-lucide-message-circle class="size-5" />
-                        @elseif ($icon === 'reply')
-                            <x-lucide-reply class="size-5" />
-                        @elseif ($icon === 'megaphone')
-                            <x-lucide-megaphone class="size-5" />
-                        @else
-                            <x-lucide-bell class="size-5" />
-                        @endif
-                    </div>
+                <div wire:key="notification-{{ $notification->id }}"
+                    class="border-b border-default transition-colors
+               hover:bg-neutral-secondary-soft
+               {{ $notification->read_at === null ? 'bg-brand/[0.035]' : '' }}">
+                    <div class="flex items-start gap-3 px-4 py-3">
 
-                    {{-- Notification content --}}
-                    <div class="min-w-0 flex-1">
-                        <div class="flex items-start justify-between gap-2">
-                            <p class="text-sm font-semibold text-heading">
-                                {{ $data['title'] ?? 'Notification' }}
-                            </p>
-
-                            @if ($notification->read_at === null)
-                                <span class="mt-1.5 size-2 shrink-0 rounded-full bg-brand"></span>
+                        {{-- Category icon --}}
+                        <div class="flex size-10 shrink-0 items-center justify-center rounded-full {{ $iconColor }}">
+                            @if ($icon === 'heart')
+                                <x-lucide-heart class="size-5" />
+                            @elseif ($icon === 'message-circle')
+                                <x-lucide-message-circle class="size-5" />
+                            @elseif ($icon === 'reply')
+                                <x-lucide-reply class="size-5" />
+                            @elseif ($icon === 'megaphone')
+                                <x-lucide-megaphone class="size-5" />
+                            @else
+                                <x-lucide-bell class="size-5" />
                             @endif
                         </div>
 
-                        {{-- Notification message --}}
-                        <p class="mt-1 text-xs leading-relaxed text-body">
-                            {{ $data['message'] ?? '' }}
-                        </p>
+                        {{-- Notification content --}}
+                        <div class="min-w-0 flex-1">
 
-                        {{-- Comment preview --}}
-                        @if (in_array($data['category'] ?? '', ['project_comment', 'comment_reply']) && !empty($data['comment_preview']))
-                            <div class="mt-2 rounded-lg border border-default bg-neutral-secondary-soft px-3 py-2">
-                                <p class="line-clamp-3 break-words text-xs leading-relaxed text-heading">
-                                    {{ $data['comment_preview'] }}
+                            {{-- Clickable title and message --}}
+                            <button type="button" wire:click="openNotification('{{ $notification->id }}')"
+                                class="block w-full text-left">
+                                <div class="flex items-start justify-between gap-2">
+                                    <p class="text-sm font-semibold text-heading">
+                                        {{ $data['title'] ?? 'Notification' }}
+                                    </p>
+
+                                    @if ($notification->read_at === null)
+                                        <span class="mt-1.5 size-2 shrink-0 rounded-full bg-brand"></span>
+                                    @endif
+                                </div>
+
+                                {{-- Notification message --}}
+                                <p class="mt-1 text-xs leading-relaxed text-body">
+                                    {{ $data['message'] ?? '' }}
                                 </p>
-                            </div>
-                        @endif
+                            </button>
 
-                        <p class="mt-2 text-[11px] text-body">
-                            {{ $notification->created_at->diffForHumans() }}
-                        </p>
+                            {{-- Comment preview --}}
+                            @if (in_array($category, ['project_comment', 'comment_reply']) && !empty($data['comment_preview']))
+                                <div class="mt-2 rounded-lg border border-default bg-neutral-secondary-soft px-3 py-2">
+                                    <p class="line-clamp-3 break-words text-xs leading-relaxed text-heading">
+                                        {{ $data['comment_preview'] }}
+                                    </p>
+                                </div>
+                            @endif
+
+                            {{-- Timestamp and action --}}
+                            <div class="mt-2 flex items-center justify-between gap-3">
+
+                                <p class="text-[11px] text-body">
+                                    {{ $notification->created_at->diffForHumans() }}
+                                </p>
+
+                                @if (!empty($data['url']))
+                                    <button type="button" wire:click="openNotification('{{ $notification->id }}')"
+                                        wire:loading.attr="disabled"
+                                        wire:target="openNotification('{{ $notification->id }}')"
+                                        class="cursor-pointer inline-flex shrink-0 items-center justify-center gap-1.5
+                                                rounded-lg px-3 py-1.5
+                                                text-xs font-semibold
+                                                text-white bg-brand
+                                                hover:bg-brand/90
+                                                focus:outline-none focus:ring-4 focus:ring-brand/20
+                                                transition
+                                                disabled:opacity-50 disabled:cursor-wait">
+
+                                        <span wire:loading.remove
+                                            wire:target="openNotification('{{ $notification->id }}')">
+                                            View details
+                                        </span>
+
+                                        <span wire:loading wire:target="openNotification('{{ $notification->id }}')">
+                                            Opening...
+                                        </span>
+                                    </button>
+                                @endif
+
+                            </div>
+                        </div>
                     </div>
-                </button>
+                </div>
 
             @empty
 

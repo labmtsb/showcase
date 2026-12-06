@@ -28,6 +28,10 @@ new class extends Component {
         ]);
     }
 
+    public ?int $pendingCommentProjectId = null;
+    public ?int $pendingCommentId = null;
+    public ?int $pendingReplyId = null;
+
     #[Url(as: 'q', except: '')]
     public string $search = '';
 
@@ -64,8 +68,96 @@ new class extends Component {
         $firstPage = $this->getCachedShowcasePage(1);
 
         $this->loadedCount = $firstPage['projects']->count();
-
         $this->hasMoreProjects = $firstPage['has_more'];
+
+        // Periksa apakah halaman dibuka melalui notifikasi komentar.
+        if (!request()->boolean('open_comments')) {
+            return;
+        }
+
+        $projectId = request()->integer('project_id');
+        $commentId = request()->integer('comment_id');
+        $replyId = request()->integer('reply_id');
+
+        if (!$projectId || !$commentId) {
+            return;
+        }
+
+        $this->prepareNotificationProject($projectId, $commentId, $replyId ?: null);
+    }
+
+    private function prepareNotificationProject(int $projectId, int $commentId, ?int $replyId = null): void
+    {
+        // Pastikan proyek masih tersedia dan bersifat public.
+        $exists = Project::query()->whereKey($projectId)->where('visibility', 'public')->exists();
+
+        if (!$exists) {
+            return;
+        }
+
+        /*
+         * Pencarian proyek melalui notifikasi tidak boleh
+         * terpengaruh oleh filter pencarian sebelumnya.
+         */
+        $this->search = '';
+
+        $this->loadedPages = 1;
+
+        $firstPage = $this->getCachedShowcasePage(1, null);
+
+        $this->loadedCount = $firstPage['projects']->count();
+        $this->hasMoreProjects = $firstPage['has_more'];
+
+        $found = $firstPage['projects']->contains(fn($project) => (int) $project->id === $projectId);
+
+        /*
+         * Muat halaman berikutnya sampai proyek ditemukan
+         * atau seluruh proyek sudah dimuat.
+         */
+        while (!$found && $this->hasMoreProjects) {
+            $page = $this->loadedPages + 1;
+
+            $pageData = $this->getCachedShowcasePage($page, null);
+
+            $this->loadedPages = $page;
+
+            $this->loadedCount += $pageData['projects']->count();
+
+            $this->hasMoreProjects = $pageData['has_more'];
+
+            $found = $pageData['projects']->contains(fn($project) => (int) $project->id === $projectId);
+        }
+
+        if (!$found) {
+            return;
+        }
+
+        $this->pendingCommentProjectId = $projectId;
+        $this->pendingCommentId = $commentId;
+        $this->pendingReplyId = $replyId;
+
+        unset($this->showcaseProjects);
+    }
+
+    public function openPendingNotificationComments(): void
+    {
+        if (!$this->pendingCommentProjectId || !$this->pendingCommentId) {
+            return;
+        }
+
+        $projectId = $this->pendingCommentProjectId;
+        $commentId = $this->pendingCommentId;
+        $replyId = $this->pendingReplyId;
+
+        // Buka modal komentar melalui event yang sudah tersedia.
+        $this->openComments($projectId, $commentId, $replyId);
+
+        // Kirim event untuk menggeser slider ke proyek tujuan.
+        $this->dispatch('showcase-scroll-to-project', projectId: $projectId);
+
+        $this->pendingCommentProjectId = null;
+        $this->pendingCommentId = null;
+        $this->pendingReplyId = null;
     }
 
     /**
@@ -103,9 +195,9 @@ new class extends Component {
     /**
      * Membuka modal komentar.
      */
-    public function openComments(int $projectId): void
+    public function openComments(int $projectId, ?int $commentId = null, ?int $replyId = null): void
     {
-        $this->dispatch('open-project-comments', projectId: $projectId);
+        $this->dispatch('open-project-comments', projectId: $projectId, commentId: $commentId, replyId: $replyId);
     }
 
     /**
@@ -504,8 +596,21 @@ new class extends Component {
     x-on:fullscreenchange.window="
         isFullscreen = document.fullscreenElement === $refs.showcaseContainer
     "
-    class="showcase-container relative min-h-screen overflow-hidden
-           bg-gray-950 text-white rounded-lg shadow-lg">
+    x-on:showcase-scroll-to-project.window="
+        $nextTick(() => {
+            const target = document.getElementById(
+                'showcase-project-' + $event.detail.projectId
+            );
+
+            target?.scrollIntoView({
+                behavior: 'smooth',
+                block: 'nearest',
+                inline: 'start'
+            });
+        })
+    "
+    wire:init="openPendingNotificationComments"
+    class="showcase-container relative min-h-screen overflow-hidden bg-gray-950 text-white rounded-lg shadow-lg">
 
     @php
         $projects = $this->showcaseProjects;
@@ -621,9 +726,8 @@ new class extends Component {
            snap-x snap-mandatory scroll-smooth">
 
                 @foreach ($this->showcaseProjects as $index => $project)
-                    <section wire:key="showcase-project-{{ $project->id }}"
-                        class="flex flex-col shrink-0 w-full h-full
-                   snap-start snap-always">
+                    <section wire:key="showcase-project-{{ $project->id }}" id="showcase-project-{{ $project->id }}"
+                        class="flex flex-col shrink-0 w-full h-full snap-start snap-always">
 
                         {{-- Preview Area --}}
                         <div
