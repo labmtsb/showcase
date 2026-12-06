@@ -51,10 +51,7 @@ new class extends Component {
             @endisland
 
             {{-- Online Indicator --}}
-            <div
-                class="absolute bottom-1 right-1 size-5
-                            rounded-full bg-green-500
-                            border-4 border-[var(--color-card)]">
+            <div class="absolute bottom-3 right-3 size-4 rounded-full bg-green-500">
             </div>
 
         </div>

@@ -127,20 +127,46 @@ new class extends Component {
 ?>
 
 <div>
-    <x-modal name="addNewProjectModal" title="Add new project">
 
+    <x-modal name="addNewProjectModal" title="Create a new project"
+        description="Start building something amazing. Give your project a name to get started." size="md">
         <x-form livewire action="save">
-            <x-text-input name="projectName" label="Your porject name" placeholder="Landing Page" wire:model="projectName"
-                x-ref="autofocus" required />
 
-            <div class="flex items-center justify-end gap-3">
+            {{-- Project information --}}
+            <div class="mb-6 flex items-start gap-3 rounded-lg border border-default bg-neutral-secondary-soft p-4">
+                <div class="flex size-11 shrink-0 items-center justify-center rounded-lg bg-brand/10 text-brand">
+                    <x-lucide-folder-plus class="size-6" />
+                </div>
+
+                <div class="min-w-0">
+                    <h6 class="text-sm font-semibold text-heading">
+                        Project information
+                    </h6>
+
+                    <p class="mt-1 text-xs leading-relaxed text-body">
+                        Choose a descriptive name that helps you identify your project easily.
+                    </p>
+                </div>
+            </div>
+
+            {{-- Project name --}}
+            <div class="space-y-2">
+                <x-text-input name="projectName" label="Project name" placeholder="e.g. Landing Page"
+                    wire:model="projectName" x-ref="autofocus" required />
+
+            </div>
+
+            {{-- Footer actions --}}
+            <div class="mt-8 flex flex-col-reverse gap-2 border-t border-default pt-4 sm:flex-row sm:justify-end">
+
                 <x-button type="button" label="Cancel" variant="secondary"
                     @click="$dispatch('close-modal', { name: 'addNewProjectModal' })" />
 
-                <x-button type="submit" label="Add project" loading-label="Adding project..." target="save" />
+                <x-button type="submit" label="Create project" loading-label="Creating project..." target="save" />
 
             </div>
-        </x-form>
 
+        </x-form>
     </x-modal>
+
 </div>

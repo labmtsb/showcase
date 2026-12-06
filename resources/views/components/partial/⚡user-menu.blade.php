@@ -45,26 +45,58 @@ new class extends Component {
                         class="inline-flex items-center w-full p-2 hover:bg-neutral-tertiary-medium hover:text-heading rounded">
                         Sign out
                     </button>
+
                     <x-modal name="logoutModal" title="Sign out from your account"
                         description="You will need to sign in again to access your account." size="md">
-                        <p class="leading-relaxed text-body mb-3">
+                        <x-form livewire action="logout">
 
-                            Are you sure you want to sign out?
-                        </p>
+                            <div class="space-y-5">
 
-                        <div class="flex items-center justify-end gap-3">
+                                {{-- Logout information --}}
+                                <div
+                                    class="flex items-start gap-3 rounded-lg border border-warning/20 bg-warning/5 p-4">
+                                    <div
+                                        class="flex size-11 shrink-0 items-center justify-center rounded-lg bg-warning/10 text-warning">
+                                        <x-lucide-log-out class="size-5" />
+                                    </div>
 
-                            <x-button type="button" label="Cancel" variant="secondary"
-                                @click="$dispatch('close-modal', { name: 'logoutModal' })" />
+                                    <div class="min-w-0">
+                                        <h6 class="text-sm font-semibold text-heading">
+                                            Are you sure you want to sign out?
+                                        </h6>
 
-                            <x-form livewire action="logout">
-                                <x-button type="submit" label="Sign Out" loading-label="Signing out..."
+                                        <p class="mt-1 text-xs leading-relaxed text-body">
+                                            Your current session will end and you will be redirected to the login page.
+                                        </p>
+                                    </div>
+                                </div>
+
+                                {{-- Additional information --}}
+                                <div class="flex items-center gap-2 text-xs text-body">
+                                    <x-lucide-info class="size-4 shrink-0" />
+
+                                    <span>
+                                        Make sure any unfinished work has been saved before signing out.
+                                    </span>
+                                </div>
+
+                            </div>
+
+                            {{-- Footer --}}
+                            <div
+                                class="mt-6 flex flex-col-reverse gap-2 border-t border-default pt-4 sm:flex-row sm:justify-end">
+
+                                <x-button type="button" label="Stay signed in" variant="secondary"
+                                    @click="$dispatch('close-modal', { name: 'logoutModal' })" />
+
+                                <x-button type="submit" label="Sign out" loading-label="Signing out..."
                                     variant="danger" target="logout" />
-                            </x-form>
 
-                        </div>
+                            </div>
 
+                        </x-form>
                     </x-modal>
+
                 </li>
 
 

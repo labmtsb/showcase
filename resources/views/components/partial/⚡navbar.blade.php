@@ -24,9 +24,11 @@ new class extends Component {
                     <livewire:partial.logo class="ps-2.5" />
 
                 </div>
-                <div class="flex items-center">
+                <div class="flex items-center gap-1">
 
                     <livewire:partial.toggle-theme />
+
+                    <livewire:partial.notification-bell />
 
                     @auth
                         <livewire:partial.user-menu />

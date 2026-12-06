@@ -1,13 +1,15 @@
 <?php
 
 use App\Models\Project;
-use App\Models\ProjectComment;
-use Illuminate\Support\Facades\DB;
-use Livewire\Attributes\Computed;
-use Livewire\Attributes\Locked;
-use Livewire\Attributes\On;
 use Livewire\Component;
+use Livewire\Attributes\On;
 use Livewire\WithPagination;
+use App\Models\ProjectComment;
+use Livewire\Attributes\Locked;
+use Livewire\Attributes\Computed;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Auth;
+use App\Services\NotificationService;
 
 new class extends Component {
     use WithPagination;
@@ -94,9 +96,9 @@ new class extends Component {
     /**
      * Menambahkan komentar atau balasan komentar.
      */
-    public function addComment(): void
+    public function addComment(NotificationService $notifications): void
     {
-        abort_unless(auth()->check(), 401);
+        abort_unless(Auth::check(), 401);
 
         $validated = $this->validate([
             'body' => ['required', 'string', 'max:5000'],
@@ -107,28 +109,65 @@ new class extends Component {
          */
         $project = Project::query()->whereKey($this->projectId)->where('visibility', 'public')->firstOrFail();
 
+        $actor = Auth::user();
+
         /*
          * Validasi komentar parent jika sedang membalas.
          */
-        $parentCommentId = null;
+        $parentComment = null;
 
         if ($this->replyingToCommentId !== null) {
-            $parentComment = ProjectComment::query()->whereKey($this->replyingToCommentId)->where('project_id', $project->id)->whereNull('parent_id')->firstOrFail();
-
-            $parentCommentId = $parentComment->id;
+            $parentComment = ProjectComment::query()->with('user')->whereKey($this->replyingToCommentId)->where('project_id', $project->id)->whereNull('parent_id')->firstOrFail();
         }
 
         /*
-         * Simpan komentar atau balasan.
+         * Tentukan penerima notifikasi.
          */
-        $comment = new ProjectComment();
+        $recipient = $parentComment?->user ?? $project->user;
 
-        $comment->project_id = $project->id;
-        $comment->user_id = auth()->id();
-        $comment->parent_id = $parentCommentId;
-        $comment->body = trim($validated['body']);
+        /*
+         * Simpan komentar, update counter, dan buat notifikasi.
+         */
+        $comment = DB::transaction(function () use ($project, $actor, $parentComment, $validated, $recipient, $notifications) {
+            $comment = new ProjectComment();
 
-        $comment->save();
+            $comment->project_id = $project->id;
+            $comment->user_id = $actor->id;
+            $comment->parent_id = $parentComment?->id;
+            $comment->body = trim($validated['body']);
+
+            $comment->save();
+
+            /*
+             * Tambahkan counter komentar project.
+             * Termasuk komentar utama dan balasan.
+             */
+            Project::query()->whereKey($project->id)->increment('comments');
+
+            /*
+             * Jangan mengirim notifikasi kepada diri sendiri.
+             */
+            if ($recipient && $recipient->isNot($actor)) {
+                $isReply = $parentComment !== null;
+
+                $notifications->send(
+                    recipient: $recipient,
+                    actor: $actor,
+                    category: $isReply ? 'comment_reply' : 'project_comment',
+                    title: $isReply ? 'New reply' : 'New comment',
+                    message: $isReply ? "{$actor->name} replied to your comment." : "{$actor->name} commented on your project.",
+                    extra: [
+                        'project_id' => $project->id,
+                        'project_name' => $project->project_name,
+                        'comment_id' => $isReply ? $parentComment->id : $comment->id,
+                        'reply_id' => $isReply ? $comment->id : null,
+                        'comment_preview' => $comment->body,
+                    ],
+                );
+            }
+
+            return $comment;
+        });
 
         /*
          * Bersihkan input dan mode reply.
@@ -150,25 +189,38 @@ new class extends Component {
      */
     public function deleteComment(int $commentId): void
     {
-        abort_unless(auth()->check(), 403);
+        abort_unless(Auth::check(), 403);
 
         DB::transaction(function () use ($commentId) {
             $project = Project::query()->lockForUpdate()->findOrFail($this->projectId);
 
-            $comment = ProjectComment::query()->where('project_id', $project->id)->where('user_id', auth()->id())->findOrFail($commentId);
+            $comment = ProjectComment::query()->where('project_id', $project->id)->where('user_id', Auth::id())->findOrFail($commentId);
 
-            $isParentComment = $comment->parent_id === null;
+            /*
+             * Hitung jumlah komentar yang akan dihapus.
+             * Komentar utama beserta seluruh balasannya.
+             */
+            $deletedCount = 1;
 
-            if ($isParentComment) {
-                $comment->delete();
-
-                $project->decrement('comments');
-            } else {
-                $comment->delete();
+            if ($comment->parent_id === null) {
+                $deletedCount += $comment->replies()->count();
             }
+
+            /*
+             * Hapus komentar.
+             */
+            $comment->delete();
+
+            /*
+             * Kurangi counter project sesuai jumlah
+             * komentar yang benar-benar dihapus.
+             */
+            Project::query()->whereKey($project->id)->where('comments', '>=', $deletedCount)->decrement('comments', $deletedCount);
         });
 
         unset($this->comments);
+
+        $this->dispatch('project-comments-updated', projectId: $this->projectId);
 
         $this->dispatch('toast', variant: 'success', title: 'Success!', message: 'Comment successfully deleted.');
     }

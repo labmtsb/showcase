@@ -10,13 +10,15 @@ use Livewire\Attributes\Url;
 use Livewire\Attributes\Computed;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Cache;
+use App\Services\NotificationService;
 use App\Services\ShowcaseCacheService;
 
 new class extends Component {
-    public string $title = 'Users';
+    public string $title = 'Showcase';
 
-    public array $breadcrumb = [['name' => 'Users', 'url' => '#']];
+    public array $breadcrumb = [['name' => 'Showcase', 'url' => '#']];
 
     public function rendering($view)
     {
@@ -353,43 +355,70 @@ new class extends Component {
     /**
      * Menyukai atau membatalkan suka pada proyek.
      */
-    public function toggleLike(int $projectId): void
+    public function toggleLike(int $projectId, NotificationService $notifications): void
     {
-        abort_unless(auth()->check(), 401);
+        abort_unless(Auth::check(), 401);
 
-        $userId = auth()->id();
+        $actor = Auth::user();
 
-        DB::transaction(function () use ($projectId, $userId) {
-            // Pastikan proyek masih public dan kunci barisnya.
-            $project = Project::query()->whereKey($projectId)->where('visibility', 'public')->lockForUpdate()->firstOrFail();
+        DB::transaction(function () use ($projectId, $actor, $notifications) {
+            /*
+             * Pastikan project masih public dan kunci barisnya.
+             */
+            $project = Project::query()->with('user')->whereKey($projectId)->where('visibility', 'public')->lockForUpdate()->firstOrFail();
 
-            $likeQuery = DB::table('project_likes')->where('project_id', $project->id)->where('user_id', $userId);
+            $likeQuery = DB::table('project_likes')->where('project_id', $project->id)->where('user_id', $actor->id);
 
             $existingLike = $likeQuery->exists();
 
             if ($existingLike) {
-                // UNLIKE
+                /*
+                 * UNLIKE
+                 */
                 $deleted = $likeQuery->delete();
 
                 if ($deleted > 0) {
-                    // Hindari counter menjadi negatif.
                     Project::query()->whereKey($project->id)->where('likes', '>', 0)->decrement('likes');
                 }
-            } else {
-                // LIKE
-                DB::table('project_likes')->insert([
-                    'project_id' => $project->id,
-                    'user_id' => $userId,
-                    'created_at' => now(),
-                    'updated_at' => now(),
-                ]);
 
-                Project::query()->whereKey($project->id)->increment('likes');
+                return;
+            }
+
+            /*
+             * LIKE
+             */
+            DB::table('project_likes')->insert([
+                'project_id' => $project->id,
+                'user_id' => $actor->id,
+                'created_at' => now(),
+                'updated_at' => now(),
+            ]);
+
+            Project::query()->whereKey($project->id)->increment('likes');
+
+            /*
+             * Kirim notifikasi kepada pemilik project.
+             */
+            $projectOwner = $project->user;
+
+            if ($projectOwner && $projectOwner->isNot($actor)) {
+                $notifications->send(
+                    recipient: $projectOwner,
+                    actor: $actor,
+                    category: 'project_like',
+                    title: 'New like',
+                    message: "{$actor->name} liked your project.",
+                    extra: [
+                        'project_id' => $project->id,
+                        'project_name' => $project->project_name,
+                    ],
+                );
             }
         });
 
-        // Bersihkan computed property agar status dan counter
-        // diambil kembali dari database pada render berikutnya.
+        /*
+         * Bersihkan computed property.
+         */
         unset($this->showcaseProjects);
     }
 };

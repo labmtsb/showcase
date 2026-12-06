@@ -90,7 +90,7 @@ new class extends Component {
                     <x-lucide-check-circle class="size-4 shrink-0 text-green-600" />
 
                     <span>
-                        Anda memiliki akses penyimpanan tanpa batas.
+                        You have unlimited storage access.
                     </span>
                 </div>
 

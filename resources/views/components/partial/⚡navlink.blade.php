@@ -24,6 +24,13 @@ new class extends Component {
             'route' => '/profile',
             'icon' => 'user-cog',
         ],
+        [
+            'label' => 'Notifications',
+            'route' => '/notifications',
+            'icon' => 'bell',
+            'show-badge' => 'true',
+            'badge-type' => 'unread',
+        ],
     ];
 };
 ?>
@@ -32,7 +39,8 @@ new class extends Component {
     <ul class="space-y-2 font-medium">
 
         @foreach ($menuItems as $key => $value)
-            <livewire:partial.navitem :route="$value['route']" :label="$value['label']" :icon="$value['icon']" />
+            <livewire:partial.navitem :key="$value['route']" :route="$value['route']" :label="$value['label']" :icon="$value['icon']"
+                :show-badge="$value['show-badge'] ?? false" :badge-type="$value['badge-type'] ?? 'unread'" />
         @endforeach
 
     </ul>

@@ -99,31 +99,75 @@ new class extends Component {
 
 <div>
     {{-- Delete confirmation modal --}}
+
     <x-modal name="deleteProjectModal" title="Delete project" description="This action cannot be undone." size="md">
-        <p class="leading-relaxed text-body mb-5">
-            <span class="text-dark dark:text-white block">
-                Project to delete:
-                <span
-                    class="bg-warning-soft text-fg-warning text-sm font-medium px-1.5 py-0.5 rounded">{{ $projectName }}
-                </span>
-            </span>
-
-            Are you sure you want to delete this project?
-            All associated project data may also be affected.
-        </p>
-
         <x-form livewire action="deleteProject">
 
-            <div class="flex items-center justify-end gap-3">
+            <div class="space-y-5">
+
+                {{-- Warning --}}
+                <div class="flex items-start gap-3 rounded-lg border border-danger/20 bg-danger/5 p-4">
+                    <div class="flex size-10 shrink-0 items-center justify-center rounded-lg bg-danger/10 text-danger">
+                        <x-lucide-triangle-alert class="size-5" />
+                    </div>
+
+                    <div class="min-w-0">
+                        <h6 class="text-sm font-semibold text-heading">
+                            Permanently delete this project?
+                        </h6>
+
+                        <p class="mt-1 text-xs leading-relaxed text-body">
+                            Deleting this project will permanently remove its files and associated data.
+                            This action cannot be reversed.
+                        </p>
+                    </div>
+                </div>
+
+                {{-- Project information --}}
+                <div class="rounded-lg border border-default bg-neutral-secondary-soft p-4">
+                    <p class="mb-2 text-xs font-medium text-body">
+                        PROJECT TO DELETE
+                    </p>
+
+                    <div class="flex items-center gap-3">
+                        <div
+                            class="flex size-10 shrink-0 items-center justify-center rounded-lg bg-neutral-tertiary text-body">
+                            <x-lucide-folder class="size-5" />
+                        </div>
+
+                        <div class="min-w-0 flex-1">
+                            <p class="truncate text-sm font-semibold text-heading">
+                                {{ $projectName }}
+                            </p>
+
+                            <p class="mt-0.5 text-xs text-body">
+                                Project and its associated files
+                            </p>
+                        </div>
+
+                        <x-lucide-trash-2 class="size-5 shrink-0 text-danger" />
+                    </div>
+                </div>
+
+                {{-- Confirmation message --}}
+                <p class="text-xs leading-relaxed text-body">
+                    Please make sure you have backed up any important files before proceeding.
+                </p>
+
+            </div>
+
+            {{-- Footer --}}
+            <div class="mt-6 flex flex-col-reverse gap-2 border-t border-default pt-4 sm:flex-row sm:justify-end">
+
                 <x-button type="button" label="Cancel" variant="secondary"
-                    @click="$dispatch('close-modal', {
-                        name: 'deleteProjectModal'
-                    })" />
+                    @click="$dispatch('close-modal', { name: 'deleteProjectModal' })" />
 
                 <x-button type="submit" label="Delete project" loading-label="Deleting project..." variant="danger"
                     target="deleteProject" />
-            </div>
-        </x-form>
 
+            </div>
+
+        </x-form>
     </x-modal>
+
 </div>

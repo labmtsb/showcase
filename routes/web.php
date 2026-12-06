@@ -22,6 +22,8 @@ Route::group(['middleware' => ['auth']], function () {
     Route::livewire('/profile', 'pages::profile.show-profile')->name('profile');
 
     Route::livewire('/showcase', 'pages::showcase.index')->name('showcase');
+
+    Route::livewire('/notifications', 'pages::notifications.show-notifications')->name('notifications');
 });
 
 Route::middleware(['admin'])->group(function () {
