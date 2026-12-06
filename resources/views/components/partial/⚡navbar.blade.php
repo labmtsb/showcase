@@ -28,9 +28,8 @@ new class extends Component {
 
                     <livewire:partial.toggle-theme />
 
-                    <livewire:partial.notification-bell />
-
                     @auth
+                        <livewire:partial.notification-bell />
                         <livewire:partial.user-menu />
                     @endauth
                 </div>
