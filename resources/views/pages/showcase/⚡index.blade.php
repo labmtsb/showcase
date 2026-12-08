@@ -808,181 +808,267 @@ new class extends Component {
                             </div>
                         </div>
 
-                        {{-- Project Information Panel --}}
-                        <div class="shrink-0 bg-neutral-primary-soft border-t border-default shadow-md">
-                            <div class="max-w-7xl mx-auto px-4 sm:px-6 py-4">
-                                <div class="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
 
-                                    {{-- Project Information --}}
-                                    <div class="flex items-start gap-3 min-w-0 flex-1">
-                                        {{-- User Avatar --}}
+                        {{-- Project Information Panel --}}
+                        @php
+                            $shareUrl = $project->preview_url;
+                            $shareTitle = $project->project_name;
+                            $shareDescription = $project->description
+                                ? \Illuminate\Support\Str::limit(strip_tags($project->description), 150)
+                                : 'Lihat hasil proyek ini di Showcase.';
+
+                            $shareText = $shareTitle . ' - ' . $shareDescription . ' ' . $shareUrl;
+                        @endphp
+
+                        <div class="shrink-0 border-t border-default bg-neutral-primary-soft shadow-lg">
+                            <div class="mx-auto max-w-7xl px-3 py-4 sm:px-6 sm:py-5">
+
+                                <div class="flex flex-col gap-4">
+
+                                    {{-- Project Header --}}
+                                    <div class="flex items-start gap-3">
+
                                         <img src="{{ $project->user->avatar ? asset($project->user->avatar) : asset('images/default-avatar.png') }}"
                                             alt="{{ $project->user->name }}"
-                                            class="w-11 h-11 rounded-full object-cover border border-default shrink-0">
+                                            class="size-11 shrink-0 rounded-full border border-default object-cover sm:size-12">
 
                                         <div class="min-w-0 flex-1">
-                                            <div class="flex flex-wrap items-center gap-2 mb-1">
-                                                <h2 class="text-lg font-semibold text-heading truncate">
+
+                                            <div class="flex flex-wrap items-center gap-2">
+                                                <h2 class="truncate text-base font-bold text-heading sm:text-lg">
                                                     {{ $project->project_name }}
                                                 </h2>
 
                                                 <span
-                                                    class="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium bg-success/10 text-success">
+                                                    class="inline-flex shrink-0 items-center rounded-full bg-success/10 px-2 py-0.5 text-xs font-medium text-success">
                                                     Public
                                                 </span>
                                             </div>
 
-                                            <p class="text-sm text-body">
-                                                Oleh {{ $project->user->name }}
+                                            <p class="mt-0.5 text-sm text-body">
+                                                By {{ $project->user->name }}
                                             </p>
 
                                             @if ($project->description)
-                                                <p class="text-sm text-body mt-2 line-clamp-2">
+                                                <p class="mt-2 line-clamp-2 text-sm leading-relaxed text-body">
                                                     {{ $project->description }}
                                                 </p>
                                             @endif
 
-
                                             {{-- Project Metadata --}}
-                                            <div class="flex flex-wrap items-center gap-2 mt-4">
+                                            <div class="mt-3 flex flex-wrap items-center gap-2">
 
-                                                {{-- Grade --}}
                                                 <span
-                                                    class="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-body bg-neutral-secondary-soft rounded-lg">
-
-                                                    <x-lucide-graduation-cap class="w-4 h-4" />
-
-                                                    {{ $project->grade ?? 'Umum' }}
+                                                    class="inline-flex items-center gap-1.5 rounded-lg bg-neutral-secondary-soft px-2.5 py-1.5 text-xs font-medium text-body">
+                                                    <x-lucide-graduation-cap class="size-3.5" />
+                                                    {{ $project->grade ?? '0' }}
                                                 </span>
 
-                                                {{-- Created Date --}}
                                                 <span
-                                                    class="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-body bg-neutral-secondary-soft rounded-lg">
-
-                                                    <x-lucide-clock class="w-4 h-4" />
-
+                                                    class="inline-flex items-center gap-1.5 rounded-lg bg-neutral-secondary-soft px-2.5 py-1.5 text-xs font-medium text-body">
+                                                    <x-lucide-clock class="size-3.5" />
                                                     {{ $project->created_at->diffForHumans() }}
                                                 </span>
 
-                                                {{-- Like Button --}}
-                                                @auth
-                                                    <button type="button" wire:click="toggleLike({{ $project->id }})"
-                                                        wire:key="like-project-{{ $project->id }}"
-                                                        wire:loading.attr="disabled"
-                                                        wire:target="toggleLike({{ $project->id }})"
-                                                        aria-pressed="{{ $project->is_liked ? 'true' : 'false' }}"
-                                                        aria-label="{{ $project->is_liked ? 'Batalkan suka' : 'Sukai proyek' }}"
-                                                        class="cursor-pointer group inline-flex items-center gap-1.5 px-2.5 py-1.5
-                                                            text-xs font-semibold rounded-lg border transition-all duration-200
-                                                            disabled:opacity-50 disabled:cursor-wait
-                                                            {{ $project->is_liked
-                                                                ? 'text-rose-600 bg-rose-50 border-rose-200 dark:text-rose-400 dark:bg-rose-500/10 dark:border-rose-500/20'
-                                                                : 'text-body bg-transparent border-default hover:text-rose-600 hover:bg-rose-50 hover:border-rose-200 dark:hover:text-rose-400 dark:hover:bg-rose-500/10 dark:hover:border-rose-500/20' }}">
+                                            </div>
+                                        </div>
+                                    </div>
 
-                                                        <x-lucide-heart
-                                                            class="w-4 h-4 transition-transform duration-200 group-hover:scale-110 {{ $project->is_liked ? 'fill-current' : '' }}" />
+                                    {{-- Interaction & Action Bar --}}
+                                    <div
+                                        class="flex flex-col gap-3 border-t border-default pt-3 sm:flex-row sm:items-center sm:justify-between">
 
-                                                        <span>{{ number_format($project->likes) }}</span>
+                                        {{-- Like & Comment --}}
+                                        <div class="grid grid-cols-2 gap-2 sm:flex sm:items-center">
 
-                                                        <span>Likes</span>
-                                                    </button>
-                                                @else
-                                                    <a href="{{ route('login') }}"
-                                                        class="group inline-flex items-center gap-1.5 px-2.5 py-1.5
-                                                                text-xs font-semibold text-body rounded-lg border border-default
-                                                                hover:text-rose-600 hover:bg-rose-50 hover:border-rose-200
-                                                                dark:hover:text-rose-400 dark:hover:bg-rose-500/10 transition">
-
-                                                        <x-lucide-heart
-                                                            class="w-4 h-4 group-hover:scale-110 transition-transform" />
-
-                                                        <span>{{ number_format($project->likes) }}</span>
-                                                        <span>Likes</span>
-                                                    </a>
-                                                @endauth
-
-                                                {{-- Comment Button --}}
-
-                                                <button type="button" wire:click="openComments({{ $project->id }})"
+                                            {{-- Like --}}
+                                            @auth
+                                                <button type="button" wire:click="toggleLike({{ $project->id }})"
+                                                    wire:key="like-project-{{ $project->id }}"
                                                     wire:loading.attr="disabled"
-                                                    wire:target="openComments({{ $project->id }})"
-                                                    class="group inline-flex items-center gap-1.5 px-2.5 py-1.5
-                                                            text-xs font-semibold text-body rounded-lg border border-default
-                                                            hover:text-brand hover:bg-brand/5 hover:border-brand/30
-                                                            transition-all duration-200
-                                                            disabled:opacity-60 disabled:cursor-wait">
+                                                    wire:target="toggleLike({{ $project->id }})"
+                                                    aria-pressed="{{ $project->is_liked ? 'true' : 'false' }}"
+                                                    aria-label="{{ $project->is_liked ? 'Batalkan suka' : 'Sukai proyek' }}"
+                                                    class="group inline-flex min-h-11 items-center justify-center gap-2 rounded-xl
+                                                        border px-4 py-2.5 text-sm font-semibold transition
+                                                        disabled:cursor-wait disabled:opacity-50
+                                                        {{ $project->is_liked
+                                                            ? 'border-rose-200 bg-rose-50 text-rose-600 dark:border-rose-500/20 dark:bg-rose-500/10 dark:text-rose-400'
+                                                            : 'border-default bg-neutral-primary-soft text-body hover:border-rose-200 hover:bg-rose-50 hover:text-rose-600 dark:hover:border-rose-500/20 dark:hover:bg-rose-500/10 dark:hover:text-rose-400' }}">
+                                                    <x-lucide-heart
+                                                        class="size-5 transition-transform group-hover:scale-110 {{ $project->is_liked ? 'fill-current' : '' }}" />
 
-                                                    {{-- Normal State --}}
-                                                    <span wire:loading.remove
-                                                        wire:target="openComments({{ $project->id }})"
-                                                        class="inline-flex items-center gap-1.5">
-
-                                                        <x-lucide-message-circle
-                                                            class="w-4 h-4 transition-transform duration-200 group-hover:scale-110" />
-
-                                                        <span>{{ number_format($project->comments) }}</span>
-                                                        <span>Comments</span>
-
-                                                    </span>
-
-                                                    {{-- Loading State --}}
-                                                    <span wire:loading.flex
-                                                        wire:target="openComments({{ $project->id }})"
-                                                        class="items-center gap-1.5">
-
-                                                        <x-lucide-loader-circle class="w-4 h-4 animate-spin" />
-
-                                                        <span>Loading...</span>
-
-                                                    </span>
-
+                                                    <span>{{ number_format($project->likes) }}</span>
+                                                    <span>Like</span>
                                                 </button>
+                                            @else
+                                                <a href="{{ route('login') }}"
+                                                    class="group inline-flex min-h-11 items-center justify-center gap-2 rounded-xl border border-default bg-neutral-primary-soft px-4 py-2.5 text-sm font-semibold text-body transition hover:border-rose-200 hover:bg-rose-50 hover:text-rose-600 dark:hover:border-rose-500/20 dark:hover:bg-rose-500/10 dark:hover:text-rose-400">
+                                                    <x-lucide-heart
+                                                        class="size-5 transition-transform group-hover:scale-110" />
+                                                    <span>{{ number_format($project->likes) }}</span>
+                                                    <span>Like</span>
+                                                </a>
+                                            @endauth
 
+                                            {{-- Comment --}}
+                                            <button type="button" wire:click="openComments({{ $project->id }})"
+                                                wire:loading.attr="disabled"
+                                                wire:target="openComments({{ $project->id }})"
+                                                class="group inline-flex min-h-11 items-center justify-center gap-2 rounded-xl border border-default bg-neutral-primary-soft px-4 py-2.5 text-sm font-semibold text-body transition hover:border-brand/30 hover:bg-brand/5 hover:text-brand disabled:cursor-wait disabled:opacity-50">
+                                                <span wire:loading.remove
+                                                    wire:target="openComments({{ $project->id }})"
+                                                    class="inline-flex items-center gap-2">
+                                                    <x-lucide-message-circle
+                                                        class="size-5 transition-transform group-hover:scale-110" />
+                                                    <span>{{ number_format($project->comments) }}</span>
+                                                    <span>Comment</span>
+                                                </span>
 
+                                                <span wire:loading.flex
+                                                    wire:target="openComments({{ $project->id }})"
+                                                    class="hidden items-center gap-2">
+                                                    <x-lucide-loader-circle class="size-5 animate-spin" />
+                                                    <span>Loading...</span>
+                                                </span>
+                                            </button>
+                                        </div>
+
+                                        {{-- Project Actions --}}
+                                        <div class="flex items-center justify-between gap-2 sm:justify-end">
+
+                                            <div class="flex items-center gap-2">
+
+                                                {{-- Open Project --}}
+                                                <a href="{{ $project->preview_url }}" target="_blank"
+                                                    rel="noopener noreferrer"
+                                                    class="inline-flex min-h-10 items-center justify-center gap-2 rounded-xl bg-brand px-3.5 py-2 text-sm font-semibold text-white shadow-sm transition hover:bg-brand-dark focus:outline-none focus:ring-4 focus:ring-brand/30 sm:px-4">
+                                                    <x-lucide-external-link class="size-4" />
+                                                    <span>Open Project</span>
+                                                </a>
+
+                                                {{-- Share --}}
+                                                <div x-data="{
+                                                    open: false,
+                                                    url: @js($shareUrl),
+                                                    title: @js($shareTitle),
+                                                    text: @js($shareText),
+                                                
+                                                    async share() {
+                                                        if (navigator.share) {
+                                                            try {
+                                                                await navigator.share({
+                                                                    title: this.title,
+                                                                    text: this.text,
+                                                                    url: this.url
+                                                                });
+                                                            } catch (error) {
+                                                                if (error.name !== 'AbortError') {
+                                                                    this.open = !this.open;
+                                                                }
+                                                            }
+                                                        } else {
+                                                            this.open = !this.open;
+                                                        }
+                                                    },
+                                                
+                                                    async copyLink() {
+                                                        try {
+                                                            await navigator.clipboard.writeText(this.url);
+                                                            this.open = false;
+                                                            window.dispatchEvent(new CustomEvent('notify', {
+                                                                detail: {
+                                                                    message: 'Link berhasil disalin.',
+                                                                    variant: 'success'
+                                                                }
+                                                            }));
+                                                        } catch (error) {
+                                                            window.prompt('Salin link berikut:', this.url);
+                                                        }
+                                                    }
+                                                }" @keydown.escape.window="open = false"
+                                                    class="relative">
+                                                    <button type="button" @click="share()"
+                                                        :aria-expanded="open.toString()" aria-label="Bagikan proyek"
+                                                        class="inline-flex min-h-10 items-center justify-center gap-2 rounded-xl border border-default bg-neutral-primary-soft px-3.5 py-2 text-sm font-semibold text-body transition hover:bg-neutral-secondary-medium focus:outline-none focus:ring-4 focus:ring-brand/20">
+                                                        <x-lucide-share-2 class="size-4" />
+                                                        <span class="hidden sm:inline">Share</span>
+                                                    </button>
+
+                                                    {{-- Share Dropdown --}}
+                                                    <div x-cloak x-show="open" x-transition.origin.top.right
+                                                        @click.outside="open = false"
+                                                        class="absolute bottom-full right-0 z-50 mb-2 w-56 overflow-hidden rounded-xl border border-default bg-neutral-primary-soft p-2 shadow-xl">
+                                                        <p
+                                                            class="px-3 py-2 text-xs font-semibold uppercase tracking-wider text-body">
+                                                            Share this project
+                                                        </p>
+
+                                                        <a href="https://wa.me/?text={{ urlencode($shareText) }}"
+                                                            target="_blank" rel="noopener noreferrer"
+                                                            class="flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm text-body transition hover:bg-neutral-secondary-medium">
+                                                            <x-lucide-message-circle class="size-4 text-success" />
+                                                            WhatsApp
+                                                        </a>
+
+                                                        <a href="https://www.facebook.com/sharer/sharer.php?u={{ urlencode($shareUrl) }}"
+                                                            target="_blank" rel="noopener noreferrer"
+                                                            class="flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm text-body transition hover:bg-neutral-secondary-medium">
+                                                            <x-lucide-facebook class="size-4 text-brand" />
+                                                            Facebook
+                                                        </a>
+
+                                                        <a href="https://t.me/share/url?url={{ urlencode($shareUrl) }}&text={{ urlencode($shareTitle) }}"
+                                                            target="_blank" rel="noopener noreferrer"
+                                                            class="flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm text-body transition hover:bg-neutral-secondary-medium">
+                                                            <x-lucide-send class="size-4 text-sky-500" />
+                                                            Telegram
+                                                        </a>
+
+                                                        <div class="my-1 border-t border-default"></div>
+
+                                                        <button type="button" @click="copyLink()"
+                                                            class="flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-left text-sm text-body transition hover:bg-neutral-secondary-medium">
+                                                            <x-lucide-copy class="size-4" />
+                                                            Copy link
+                                                        </button>
+                                                    </div>
+                                                </div>
                                             </div>
 
+                                            {{-- Carousel Navigation --}}
+                                            <div class="flex shrink-0 items-center gap-1 border-l border-default pl-2">
+                                                <button type="button" @click="previous()"
+                                                    :disabled="activeIndex === 0" aria-label="Proyek sebelumnya"
+                                                    class="rounded-lg p-2 text-body transition hover:bg-neutral-tertiary disabled:cursor-not-allowed disabled:opacity-40">
+                                                    <x-lucide-chevron-left class="size-5" />
+                                                </button>
+
+                                                <button type="button" @click="next()"
+                                                    :disabled="activeIndex >= total - 1" aria-label="Proyek berikutnya"
+                                                    class="rounded-lg p-2 text-body transition hover:bg-neutral-tertiary disabled:cursor-not-allowed disabled:opacity-40">
+                                                    <x-lucide-chevron-right class="size-5" />
+                                                </button>
+                                            </div>
                                         </div>
                                     </div>
 
-                                    {{-- Actions --}}
-                                    <div class="flex items-center justify-between lg:justify-end gap-3 shrink-0">
-                                        <a href="{{ $project->preview_url }}" target="_blank"
-                                            rel="noopener noreferrer"
-                                            class="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-white bg-brand rounded-lg hover:bg-brand-dark focus:ring-4 focus:ring-brand/30 transition">
-                                            <x-lucide-external-link class="w-4 h-4" />
-                                            Buka Proyek
-                                        </a>
-
-                                        <div class="flex items-center gap-1">
-                                            <button type="button" @click="previous()" :disabled="activeIndex === 0"
-                                                class="p-2 rounded-lg text-body hover:bg-neutral-tertiary disabled:opacity-40 disabled:cursor-not-allowed transition"
-                                                aria-label="Proyek sebelumnya">
-                                                <x-lucide-chevron-left class="w-5 h-5" />
-                                            </button>
-
-                                            <button type="button" @click="next()"
-                                                :disabled="activeIndex >= total - 1"
-                                                class="p-2 rounded-lg text-body hover:bg-neutral-tertiary disabled:opacity-40 disabled:cursor-not-allowed transition"
-                                                aria-label="Proyek berikutnya">
-                                                <x-lucide-chevron-right class="w-5 h-5" />
-                                            </button>
-                                        </div>
+                                    {{-- Slide Indicators --}}
+                                    <div class="flex items-center justify-center gap-1.5">
+                                        @foreach ($this->showcaseProjects as $index => $item)
+                                            <button type="button" @click="goTo({{ $index }})"
+                                                class="h-1.5 rounded-full transition-all duration-300"
+                                                :class="activeIndex === {{ $index }} ?
+                                                    'w-7 bg-brand' :
+                                                    'w-1.5 bg-neutral-quaternary hover:bg-neutral-tertiary'"
+                                                aria-label="Lihat proyek {{ $index + 1 }}"></button>
+                                        @endforeach
                                     </div>
-                                </div>
 
-                                {{-- Slide Indicators --}}
-                                <div class="flex items-center justify-center gap-1.5 mt-4">
-                                    @foreach ($this->showcaseProjects as $index => $item)
-                                        <button type="button" @click="goTo({{ $index }})"
-                                            class="h-1.5 rounded-full transition-all duration-300"
-                                            :class="activeIndex === {{ $index }} ?
-                                                'w-7 bg-brand' :
-                                                'w-1.5 bg-neutral-quaternary hover:bg-neutral-tertiary'"
-                                            aria-label="Lihat proyek {{ $index + 1 }}"></button>
-                                    @endforeach
                                 </div>
                             </div>
                         </div>
+
 
                     </section>
                 @endforeach
